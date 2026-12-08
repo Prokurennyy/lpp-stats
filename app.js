@@ -1,0 +1,635 @@
+/* LPP Stats — web / PWA version. Same logic as the Android app (Calc.java / Store.java). */
+'use strict';
+
+const CFG = window.LPP_CFG; // {version, key, repo, sheetUrl}
+const MIN = 60000, HOUR = 3600000;
+const $ = (id) => document.getElementById(id);
+
+// ------------------------------------------------------------------ i18n
+const LANG = (() => {
+  const l = (navigator.language || 'ru').toLowerCase();
+  if (l.startsWith('uk')) return 1;
+  if (l.startsWith('pl')) return 2;
+  return 0;
+})();
+document.documentElement.lang = ['ru', 'uk', 'pl'][LANG];
+function t(key, ...a) {
+  const row = window.LPP_STR[key];
+  let s = row ? row[LANG] : key;
+  return s.replace(/%(\d)\$[sd]/g, (m, n) => String(a[n - 1])).replace(/%%/g, '%');
+}
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ------------------------------------------------------------------ storage (localStorage, with in-memory fallback)
+const mem = {};
+function load(k, def) {
+  try { const v = localStorage.getItem('lpp_' + k); return v == null ? def : JSON.parse(v); }
+  catch (e) { return k in mem ? mem[k] : def; }
+}
+function save(k, v) {
+  mem[k] = v;
+  try { localStorage.setItem('lpp_' + k, JSON.stringify(v)); } catch (e) { /* private mode */ }
+}
+const DEF = { nick: '', team: '', url: '', norm: 22, idle: 5, warn: 60, repeat: true, breakNoNorm: true, round: 0,
+  rate: 0, nightBonus: 0, nightFrom: 22, nightTo: 6, netto: 72, unpaidBreak: 0, screenOn: true, live: true,
+  theme: 0, sound: true, lastHours: 8 };
+let S = Object.assign({}, DEF, load('settings', {}));
+let SH = load('shift', null);          // running shift or null
+let HIST = load('history', []);
+const saveS = () => save('settings', S);
+const saveSh = () => save('shift', SH);
+const saveH = () => save('history', HIST);
+const num = (v, d) => { const x = parseFloat(String(v).replace(',', '.')); return isFinite(x) ? x : d; };
+const sheetUrl = () => (S.url || '').trim() || CFG.sheetUrl || load('remoteUrl', '');
+
+// ------------------------------------------------------------------ calc (port of Calc.java)
+function roundHour(ms, mode) {
+  const d = new Date(ms); d.setSeconds(0, 0);
+  const m = d.getMinutes(); d.setMinutes(0);
+  if (mode === 0 ? m > 0 : m >= 30) d.setHours(d.getHours() + 1);
+  return d.getTime();
+}
+function nightHours(from, to, nf, nt) {
+  if (to <= from || nf === nt) return 0;
+  const c = new Date(from); c.setHours(0, 0, 0, 0); c.setDate(c.getDate() - 1);
+  let total = 0;
+  for (let i = 0; i < 4 && c.getTime() < to; i++) {
+    const s = new Date(c); s.setHours(nf, 0, 0, 0);
+    const e = new Date(c); if (nt <= nf) e.setDate(e.getDate() + 1); e.setHours(nt, 0, 0, 0);
+    const a = Math.max(from, s.getTime()), b = Math.min(to, e.getTime());
+    if (b > a) total += b - a;
+    c.setDate(c.getDate() + 1);
+  }
+  return total / HOUR;
+}
+function workMs(now, sh) {
+  let w = now - sh.startR;
+  if (S.breakNoNorm) {
+    w -= sh.pausedTotal;
+    if (sh.pausedAt) w -= Math.max(0, now - Math.max(sh.pausedAt, sh.startR));
+  }
+  return Math.max(0, w);
+}
+const normFor = (w, perH) => Math.floor(perH * w / HOUR + 1e-9);
+const paidHours = (s, e, br) => Math.max(0, (e - s) / HOUR - br / 60);
+const pay = (paid, night) => paid * num(S.rate, 0) + night * num(S.nightBonus, 0);
+function shiftKind(ms) { const h = new Date(ms).getHours(); return h >= 4 && h < 10 ? 0 : h >= 10 && h < 17 ? 1 : 2; }
+const pad = (n) => String(n).padStart(2, '0');
+const hm = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+const mmss = (ms) => { const s = Math.floor(Math.abs(ms) / 1000); return pad(Math.floor(s / 60)) + ':' + pad(s % 60); };
+const dur = (ms) => { const m = Math.floor(Math.max(0, ms) / MIN); return Math.floor(m / 60) + ':' + pad(m % 60); };
+const fnum = (v) => Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1);
+const money = (v) => v.toFixed(2).replace('.', ',') + ' zł';
+const kinds = () => [t('kind_morning'), t('kind_day'), t('kind_night')];
+const picksCount = (sh) => Math.max(0, sh.picks.length + (sh.adjust || 0));
+const deadline = (sh) => sh.idleBase + Math.max(1, num(S.idle, 5)) * MIN;
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
+
+// ------------------------------------------------------------------ shift actions (port of Store.java)
+function startShift(hours) {
+  const now = Date.now();
+  const startR = roundHour(now, S.round);
+  SH = { id: uuid(), startRaw: now, startR, plannedH: hours, picks: [], adjust: 0, pausedAt: 0, pausedTotal: 0,
+    idleBase: (startR > now && startR - now <= 15 * MIN) ? startR : now, overCount: 0, overMs: 0, lastSync: 0 };
+  S.lastHours = hours; saveS(); saveSh();
+  alarm.reset();
+}
+function closeGap(now) {
+  const limit = Math.max(1, num(S.idle, 5)) * MIN, gap = now - SH.idleBase;
+  if (SH.idleBase && gap > limit) { SH.overCount++; SH.overMs += gap - limit; }
+}
+function plus() {
+  const now = Date.now();
+  if (SH.pausedAt) { SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; } else closeGap(now);
+  SH.picks.push(now); SH.idleBase = now; saveSh(); alarm.reset();
+}
+function minus() {
+  if (picksCount(SH) === 0) return;
+  if (SH.picks.length) SH.picks.pop(); else SH.adjust--;
+  saveSh();
+}
+function setPicks(n) { SH.adjust = Math.max(0, n) - SH.picks.length; saveSh(); }
+function pause() { const now = Date.now(); closeGap(now); SH.pausedAt = now; saveSh(); }
+function resume() { const now = Date.now(); if (!SH.pausedAt) return; SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; SH.idleBase = now; saveSh(); alarm.reset(); }
+function snapshot(endRaw, finished) {
+  const startR = SH.startR;
+  const endR = finished ? Math.max(startR, roundHour(endRaw, S.round)) : endRaw;
+  const w = workMs(endRaw, SH);
+  const paid = paidHours(startR, Math.max(startR, endR), num(S.unpaidBreak, 0));
+  const night = nightHours(startR, Math.max(startR, endR), num(S.nightFrom, 22), num(S.nightTo, 6));
+  return { id: SH.id, startRaw: SH.startRaw, startR, endRaw, endR, plannedH: SH.plannedH, picks: picksCount(SH),
+    workMin: Math.floor(w / MIN), norm: normFor(w, num(S.norm, 22)), normPerHour: num(S.norm, 22), paidH: paid,
+    nightH: night, pay: pay(paid, night), overCount: SH.overCount, overMin: Math.floor(SH.overMs / MIN),
+    kind: shiftKind(startR), finished };
+}
+function endShift() {
+  if (SH.pausedAt) resume();
+  const rec = snapshot(Date.now(), true);
+  HIST.push(rec); saveH();
+  SH = null; saveSh();
+  submit(rec, false);
+  return rec;
+}
+const pct = (r) => r.norm > 0 ? Math.round(100 * r.picks / r.norm) : 0;
+
+// ------------------------------------------------------------------ network (Apps Script)
+function payload(rec, live) {
+  return { action: 'submit', key: CFG.key, nick: S.nick, team: S.team, id: rec.id,
+    date: new Date(rec.startR).toISOString().slice(0, 10), start: rec.startR, end: rec.endR,
+    hours: Math.round(rec.workMin / 60 * 100) / 100, picks: rec.picks, norm: rec.norm, kind: rec.kind, live };
+}
+async function post(body) {
+  const u = sheetUrl();
+  if (!u) throw new Error('no url');
+  const r = await fetch(u, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error || 'error');
+  return j;
+}
+function submit(rec, live) {
+  if (!sheetUrl() || !S.nick) { if (!live) addPending(payload(rec, false)); return; }
+  const body = payload(rec, live);
+  post(body).catch(() => { if (!live) addPending(body); });
+}
+function addPending(b) { const p = load('pending', []); p.push(b); save('pending', p); }
+function flushPending() {
+  if (!sheetUrl()) return;
+  const p = load('pending', []);
+  if (!p.length) return;
+  save('pending', []);
+  p.forEach((b) => { b.key = CFG.key; if (!b.nick) b.nick = S.nick; post(b).catch(() => addPending(b)); });
+}
+function syncLive(force) {
+  if (!SH || !sheetUrl() || !S.nick) return;
+  const now = Date.now();
+  if (!force && (!S.live || now - (SH.lastSync || 0) < 10 * MIN)) return;
+  SH.lastSync = now; saveSh();
+  submit(snapshot(now, false), true);
+}
+async function loadConfig() {
+  const urls = ['config.json?t=' + Date.now(), 'https://raw.githubusercontent.com/' + CFG.repo + '/main/config.json?t=' + Date.now()];
+  for (const u of urls) {
+    try {
+      const j = await (await fetch(u, { cache: 'no-store' })).json();
+      if (j.sheetUrl && String(j.sheetUrl).startsWith('https://')) { save('remoteUrl', j.sheetUrl.trim()); flushPending(); return; }
+    } catch (e) { /* try next */ }
+  }
+}
+
+// ------------------------------------------------------------------ idle alarm (works while the page is open)
+const alarm = {
+  ctx: null, warnedFor: 0, lastOver: 0,
+  unlock() {
+    try {
+      if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+    } catch (e) { /* no audio */ }
+  },
+  reset() { this.warnedFor = 0; this.lastOver = 0; },
+  beep(pattern) {
+    if (!S.sound || !this.ctx) return;
+    let tt = this.ctx.currentTime + 0.02;
+    pattern.forEach(([f, d]) => {
+      const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+      o.type = 'square'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, tt);
+      g.gain.exponentialRampToValueAtTime(0.25, tt + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, tt + d);
+      o.connect(g).connect(this.ctx.destination);
+      o.start(tt); o.stop(tt + d + 0.02);
+      tt += d + 0.12;
+    });
+  },
+  vibrate(p) { try { navigator.vibrate && navigator.vibrate(p); } catch (e) { /* ignore */ } },
+  notify(title) {
+    try {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      navigator.serviceWorker.getRegistration().then((r) => r && r.showNotification(title, {
+        body: t('n_over_text'), tag: 'idle', renotify: true, icon: 'icon-192.png', badge: 'icon-192.png' }));
+    } catch (e) { /* ignore */ }
+  },
+  tick(now) {
+    if (!SH || SH.pausedAt) return;
+    const left = deadline(SH) - now, warn = num(S.warn, 60) * 1000;
+    if (warn > 0 && left > 0 && left <= warn && this.warnedFor !== SH.idleBase) {
+      this.warnedFor = SH.idleBase;
+      this.beep([[880, 0.15], [880, 0.15]]); this.vibrate([250, 150, 250]);
+    }
+    if (left <= 0) {
+      const first = this.lastOver === 0;
+      if (first || (S.repeat && now - this.lastOver >= MIN)) {
+        this.lastOver = now;
+        this.beep([[1200, 0.35], [900, 0.35], [1200, 0.35]]); this.vibrate([700, 250, 700, 250, 700]);
+        this.notify(t('n_over', num(S.idle, 5)));
+      }
+    }
+  },
+};
+
+// wake lock keeps the screen on during the shift (needed for the alarm on iPhone)
+let wakeLock = null;
+async function applyWake() {
+  const want = SH && S.screenOn && tab === 0 && document.visibilityState === 'visible';
+  try {
+    if (want && !wakeLock && 'wakeLock' in navigator) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!want && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) { wakeLock = null; }
+}
+
+// ------------------------------------------------------------------ themes (same palettes as Ui.java)
+const THEMES = [
+  { dark: 1, bg: '#121212', surface: '#1E1E1E', surfaceHi: '#2C2C2C', primary: '#FFFFFF', onPrimary: '#000000', primaryC: '#262626', onPrimaryC: '#FFFFFF', secondaryC: '#333333', onSecondaryC: '#FFFFFF', tertiaryC: '#1E1E1E', onTertiaryC: '#FFFFFF', text: '#FFFFFF', textVar: '#B0B0B0', outline: '#6B6B6B', stroke: 'transparent' },
+  { dark: 1, bg: '#000000', surface: '#0B0B0B', surfaceHi: '#1A1A1A', primary: '#FFFFFF', onPrimary: '#000000', primaryC: '#111111', onPrimaryC: '#FFFFFF', secondaryC: '#1F1F1F', onSecondaryC: '#FFFFFF', tertiaryC: '#0B0B0B', onTertiaryC: '#FFFFFF', text: '#FFFFFF', textVar: '#B0B0B0', outline: '#6B6B6B', stroke: '#262626' },
+  { dark: 0, bg: '#FFFFFF', surface: '#F1F1F1', surfaceHi: '#E2E2E2', primary: '#000000', onPrimary: '#FFFFFF', primaryC: '#E8E8E8', onPrimaryC: '#000000', secondaryC: '#DDDDDD', onSecondaryC: '#000000', tertiaryC: '#F1F1F1', onTertiaryC: '#000000', text: '#000000', textVar: '#555555', outline: '#9A9A9A', stroke: 'transparent' },
+  { dark: 1, bg: '#0E1513', surface: '#1B2220', surfaceHi: '#252B2A', primary: '#82D5C6', onPrimary: '#003731', primaryC: '#005048', onPrimaryC: '#9EF2E2', secondaryC: '#334B47', onSecondaryC: '#CCE8E2', tertiaryC: '#334B60', onTertiaryC: '#CDE5FF', text: '#DDE4E1', textVar: '#BEC9C6', outline: '#899390', stroke: 'transparent' },
+];
+function applyTheme() {
+  const p = THEMES[S.theme] || THEMES[0];
+  const st = document.documentElement.style;
+  Object.keys(p).forEach((k) => { if (k !== 'dark') st.setProperty('--' + k, p[k]); });
+  const sem = p.dark ? { good: '#9CD5A1', goodC: '#00531E', bad: '#FFB4AB', badC: '#93000A', onBadC: '#FFDAD6', warn: '#FFB960', warnC: '#693C00', onWarnC: '#FFDDB8' }
+    : { good: '#1B6C2F', goodC: '#B7F1BC', bad: '#BA1A1A', badC: '#FFDAD6', onBadC: '#410002', warn: '#8A5000', warnC: '#FFDDB8', onWarnC: '#2C1600' };
+  Object.keys(sem).forEach((k) => st.setProperty('--' + k, sem[k]));
+  document.querySelector('meta[name=theme-color]').setAttribute('content', p.bg);
+  document.documentElement.style.colorScheme = p.dark ? 'dark' : 'light';
+}
+
+// ------------------------------------------------------------------ UI
+let tab = 0, selHours = S.lastHours || 8, monthOffset = 0, ratingPeriod = 'day', lastPlus = 0;
+const main = () => $('main');
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (tab === 0 && !SH) render(); });
+
+function renderNav() {
+  const icons = ['⏱', '📋', '🏆', '⚙'], names = ['tab_shift', 'tab_history', 'tab_rating', 'tab_settings'];
+  $('nav').innerHTML = names.map((n, i) => `<button class="tab ${i === tab ? 'sel' : ''}" data-tab="${i}"><span>${icons[i]}</span>${t(n)}</button>`).join('');
+}
+function show(i) { tab = i; render(); applyWake(); }
+
+function render() {
+  renderNav();
+  $('clicker').hidden = !(tab === 0 && SH);
+  const m = main();
+  if (tab === 0) m.innerHTML = SH ? activeHtml() : idleHtml();
+  else if (tab === 1) m.innerHTML = historyHtml();
+  else if (tab === 2) { m.innerHTML = ratingHtml(); loadRating(); }
+  else m.innerHTML = settingsHtml();
+  m.scrollTop = 0;
+  update();
+}
+
+function installCard() {
+  if (standalone) return '';
+  if (isIOS) return `<div class="card sec"><b>${t('w_install_title')}</b><p>${t('w_install_ios')}</p></div>`;
+  if (installEvt) return `<div class="card sec"><b>${t('w_install_title')}</b><button class="btn pri mt" data-act="install">${t('w_install_btn')}</button></div>`;
+  return '';
+}
+
+function idleHtml() {
+  const opts = [8, 10, 12], custom = !opts.includes(selHours);
+  const date = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+  const last = HIST.length ? histCard(HIST[HIST.length - 1]) : '';
+  return `<header><h1>${esc(t('hello', S.nick || '👋'))}</h1><p class="sub">${esc(date)}</p></header>
+  ${installCard()}
+  <div class="card">
+    <h2>${t('no_shift_title')}</h2>
+    <p class="lbl mt">${t('shift_length')}</p>
+    <div class="row chips">
+      ${opts.map((o) => `<button class="chip ${o === selHours ? 'sel' : ''}" data-hours="${o}">${t('hours_fmt', o)}</button>`).join('')}
+      <button class="chip ${custom ? 'sel' : ''}" data-act="customHours">${custom ? t('hours_fmt', selHours) : t('other')}</button>
+    </div>
+    <button class="btn pri big mt2" data-act="start">▶ ${t('start_shift')}</button>
+    <p class="hint center mt" id="startHint"></p>
+  </div>
+  <div class="card sec mt"><b>${t('how_title')}</b><p>${t('how_text', fnum(num(S.norm, 22)), num(S.idle, 5))}</p>
+    ${isIOS ? `<p class="mt"><b>⚠ ${t('w_ios_warn')}</b></p>` : `<p class="hint mt">${t('w_keys')}</p>`}</div>
+  ${last ? `<p class="lbl mt2">${t('last_shift')}</p>${last}` : ''}`;
+}
+
+function activeHtml() {
+  return `<div class="row head"><h1 class="grow">${esc(t('hello', S.nick))}</h1><button class="pill" data-act="planned" id="hChip"></button></div>
+  <div class="card pc mt">
+    <p class="lbl">${t('picks')}</p>
+    <div class="row bottom"><span class="huge" id="vPicks" data-act="editPicks">0</span><span class="grow tgt" id="vTarget"></span><span class="diff" id="vDiff"></span></div>
+    <div class="bar mt"><i id="bPicks"></i><b id="bMark"></b></div>
+    <p class="b15 mt" id="vNorm"></p><p class="m14" id="vPace"></p>
+  </div>
+  <div class="card mt" id="cIdle">
+    <div class="row"><div class="grow"><p class="lbl" id="vIdleT"></p><p class="idle" id="vIdle">05:00</p></div><button class="btn tonal" id="bPause" data-act="pause"></button></div>
+    <div class="bar mt"><i id="bIdle"></i></div>
+    <p class="hint mt" id="vIdleSub"></p>
+  </div>
+  <div class="card mt">
+    <p class="lbl">${t('shift_progress')}</p><p class="b16" id="vTime"></p>
+    <div class="bar mt"><i id="bTime"></i></div>
+    <p class="lbl mt2">${t('per_hour_title')}</p><div class="hbars" id="hbars"></div>
+  </div>
+  <div class="card ter mt"><p class="b18" id="vMoney"></p><p class="m14" id="vMoney2"></p></div>
+  <div class="row mt2 gap"><button class="btn hi grow" data-act="editStart">${t('edit_start')}</button><button class="btn hi grow" data-act="editPicks">${t('edit_picks_short')}</button></div>
+  <button class="btn danger mt" data-act="end">■ ${t('end_shift')}</button>
+  ${isIOS ? `<p class="hint center mt">⚠ ${t('w_ios_warn')}</p>` : ''}`;
+}
+
+function update() {
+  const now = Date.now();
+  if (tab !== 0) return;
+  if (!SH) {
+    const h = $('startHint');
+    if (h) { const r = roundHour(now, S.round); h.textContent = t('start_round_hint', hm(r), hm(r + selHours * HOUR)); }
+    return;
+  }
+  if (!$('vPicks')) return;
+  const perH = num(S.norm, 22), planned = SH.plannedH, startR = SH.startR;
+  const picks = picksCount(SH), w = workMs(now, SH), norm = normFor(w, perH);
+  const target = Math.round(perH * Math.max(0, planned - num(S.unpaidBreak, 0) / 60));
+  const diff = picks - norm, paused = !!SH.pausedAt;
+  $('hChip').textContent = kinds()[shiftKind(startR)] + ' · ' + t('hours_fmt', planned) + ' ✎';
+  $('vPicks').textContent = picks;
+  $('vTarget').textContent = t('of_shift_target', target);
+  const d = $('vDiff');
+  if (now < startR) { d.textContent = '…'; d.className = 'diff'; }
+  else { d.textContent = diff >= 0 ? '+' + diff : '−' + (-diff); d.className = 'diff ' + (diff >= 0 ? 'good' : 'bad'); }
+  $('bPicks').style.width = Math.min(100, target ? 100 * picks / target : 0) + '%';
+  $('bMark').style.left = Math.min(100, 100 * norm / Math.max(1, target)) + '%';
+  $('vNorm').textContent = now < startR ? t('starts_at', hm(startR))
+    : t('norm_now', norm) + ' · ' + (diff > 0 ? t('ahead', diff) : diff < 0 ? t('behind', -diff) : t('on_track'));
+  const workH = w / HOUR;
+  const endPlan = startR + planned * HOUR + (S.breakNoNorm ? SH.pausedTotal + (paused ? now - SH.pausedAt : 0) : 0);
+  const leftH = Math.max(0, (endPlan - Math.max(now, startR)) / HOUR);
+  $('vPace').textContent = t('pace', workH > 0.08 ? fnum(picks / workH) : '—', leftH > 0.05 ? fnum(Math.max(0, target - picks) / leftH) : '—');
+  const elapsed = Math.max(0, now - startR);
+  $('vTime').textContent = t('time_progress', hm(startR), hm(startR + planned * HOUR), dur(elapsed));
+  $('bTime').style.width = Math.min(100, 100 * elapsed / (planned * HOUR)) + '%';
+  renderBars(now, perH);
+
+  const limit = Math.max(1, num(S.idle, 5)) * MIN, left = deadline(SH) - now, card = $('cIdle'), bI = $('bIdle');
+  let cls = '';
+  if (paused) {
+    cls = 'sec'; $('vIdleT').textContent = t('on_pause_short'); $('vIdle').textContent = mmss(now - SH.pausedAt);
+    bI.style.width = '0%'; $('bPause').textContent = '▶ ' + t('resume'); $('bPause').className = 'btn pri';
+  } else {
+    $('bPause').textContent = '☕ ' + t('pause'); $('bPause').className = 'btn tonal';
+    if (left < 0) { cls = 'over'; $('vIdleT').textContent = t('idle_over'); $('vIdle').textContent = '+' + mmss(-left); bI.style.width = '100%'; }
+    else {
+      if (left <= num(S.warn, 60) * 1000) cls = 'warnc';
+      $('vIdleT').textContent = t('idle_title'); $('vIdle').textContent = mmss(left + 999);
+      bI.style.width = (100 * left / limit) + '%';
+    }
+  }
+  card.className = 'card mt ' + cls;
+  $('vIdleSub').textContent = t('idle_count', SH.overCount, dur(SH.overMs), num(S.idle, 5));
+  document.title = (paused ? '☕ ' : left < 0 ? '⚠ +' + mmss(-left) : mmss(left + 999)) + ' · ' + picks + ' · LPP Stats';
+
+  if (num(S.rate, 0) <= 0) { $('vMoney').textContent = t('money_title'); $('vMoney2').textContent = t('set_rate_hint'); }
+  else {
+    const endNow = Math.max(startR, now);
+    const payNow = pay(paidHours(startR, endNow, 0), nightHours(startR, endNow, num(S.nightFrom, 22), num(S.nightTo, 6)));
+    const endP = startR + planned * HOUR;
+    const payP = pay(paidHours(startR, endP, num(S.unpaidBreak, 0)), nightHours(startR, endP, num(S.nightFrom, 22), num(S.nightTo, 6)));
+    $('vMoney').textContent = t('earned_now', money(payNow));
+    $('vMoney2').textContent = t('earned_plan', money(payP), money(payP * num(S.netto, 72) / 100));
+  }
+}
+
+let barsKey = '';
+function renderBars(now, perH) {
+  const el = $('hbars');
+  let slots = Math.max(1, SH.plannedH);
+  const cur = Math.floor((now - SH.startR) / HOUR);
+  if (cur >= slots) slots = cur + 1;
+  const counts = new Array(slots).fill(0);
+  SH.picks.forEach((p) => { let k = Math.floor((p - SH.startR) / HOUR); k = Math.max(0, Math.min(slots - 1, k)); counts[k]++; });
+  const key = counts.join(',') + '|' + cur + '|' + perH;
+  if (key === barsKey && el.childElementCount) return;
+  barsKey = key;
+  const max = Math.max(Math.ceil(perH * 1.35), ...counts);
+  const lab = new Date(SH.startR);
+  let html = '';
+  for (let k = 0; k < slots; k++) {
+    const v = counts[k], h = v ? Math.max(4, 100 * v / max) : 0;
+    const cls = v >= perH ? 'good' : k === cur ? 'live' : 'bad';
+    html += `<div class="hb ${k > cur ? 'fut' : ''}"><div class="trk"><div class="fill ${cls}" style="height:${h}%">${v && slots <= 12 ? `<span>${v}</span>` : ''}</div></div><small>${lab.getHours()}</small></div>`;
+    lab.setHours(lab.getHours() + 1);
+  }
+  el.innerHTML = html + `<div class="normline" style="bottom:calc(18px + (100% - 18px) * ${perH / max})"></div>`;
+}
+
+function histCard(o) {
+  const day = new Date(o.startR).toLocaleDateString(undefined, { weekday: 'short', day: '2-digit', month: '2-digit' });
+  const p = pct(o), workH = o.workMin / 60;
+  let l3 = t('hist_line', o.picks, o.norm, workH > 0 ? fnum(o.picks / workH) : '—');
+  if (o.overCount > 0) l3 += ' · ' + t('hist_over', o.overCount);
+  return `<div class="card mt" data-del="${esc(o.id)}">
+    <div class="row"><b class="grow b16">${esc(day)} · ${kinds()[Math.max(0, Math.min(2, o.kind))]}</b><span class="diff ${p >= 100 ? 'good' : 'bad'}">${p}%</span></div>
+    <p class="m14 var">${hm(o.startR)}–${hm(o.endR)} · ${t('paid_h', fnum(o.paidH))}</p>
+    <p class="m14">${l3}</p>
+    ${o.pay > 0 ? `<p class="b14 acc">${money(o.pay)} ${t('brutto')}</p>` : ''}</div>`;
+}
+
+function historyHtml() {
+  const m = new Date(); m.setDate(1); m.setHours(0, 0, 0, 0); m.setMonth(m.getMonth() + monthOffset);
+  const from = m.getTime(), to = new Date(m.getFullYear(), m.getMonth() + 1, 1).getTime();
+  let title = m.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  title = title.charAt(0).toUpperCase() + title.slice(1);
+  const list = HIST.filter((o) => o.startR >= from && o.startR < to).reverse();
+  let hours = 0, workH = 0, brutto = 0, night = 0, picks = 0, norm = 0, over = 0;
+  list.forEach((o) => { hours += o.paidH; workH += o.workMin / 60; brutto += o.pay; night += o.nightH; picks += o.picks; norm += o.norm; over += o.overCount; });
+  const g = (labels, values) => `<div class="grid">${labels.map((l, i) => `<div><b>${values[i]}</b><small>${t(l)}</small></div>`).join('')}</div>`;
+  return `<div class="row"><button class="btn hi sq" data-month="-1">‹</button><h1 class="grow center">${esc(title)}</h1><button class="btn hi sq" data-month="1">›</button></div>
+  <div class="card pc mt">
+    ${g(['sum_shifts', 'sum_hours', 'sum_picks'], [list.length, fnum(hours), picks])}
+    ${g(['sum_avg', 'sum_pct', 'sum_over'], [workH > 0 ? fnum(picks / workH) : '—', norm > 0 ? Math.round(100 * picks / norm) + '%' : '—', over])}
+    ${num(S.rate, 0) > 0 || brutto > 0 ? g(['sum_brutto', 'sum_netto', 'sum_night'], [money(brutto), money(brutto * num(S.netto, 72) / 100), fnum(night)]) : ''}
+  </div>
+  <button class="btn tonal mt" data-act="csv">⬇ ${t('export_csv')}</button>
+  ${list.length ? list.map(histCard).join('') + `<p class="hint mt">${t('long_press_delete')}</p>` : `<p class="hint center mt3">${t('history_empty')}</p>`}`;
+}
+
+function exportCsv() {
+  const k = kinds(), dec = (v) => v.toFixed(2).replace('.', ',');
+  let s = '﻿' + t('csv_header') + '\r\n';
+  HIST.forEach((o) => {
+    const workH = o.workMin / 60;
+    s += [new Date(o.startR).toISOString().slice(0, 10), k[o.kind] || '', hm(o.startR), hm(o.endR), dec(o.paidH), dec(o.nightH),
+      o.picks, o.norm, pct(o), workH > 0 ? dec(o.picks / workH) : '', o.overCount, dec(o.pay)].join(';') + '\r\n';
+  });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([s], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'lpp_stats_' + new Date().toISOString().slice(0, 10) + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+function ratingHtml() {
+  const ids = ['day', 'week', 'month'], names = ['rating_today', 'rating_week', 'rating_month'];
+  let h = `<header><h1>${t('tab_rating')}</h1>${S.team ? `<p class="sub">${esc(t('team_fmt', S.team))}</p>` : ''}</header>
+  <div class="row chips">${ids.map((id, i) => `<button class="chip ${id === ratingPeriod ? 'sel' : ''}" data-period="${id}">${t(names[i])}</button>`).join('')}</div>`;
+  if (!sheetUrl()) return h + `<div class="card sec mt2"><b class="b18">${t('rating_not_set_title')}</b><p>${t('rating_not_set_msg')}</p></div>`;
+  return h + `<p class="hint center mt3" id="rStatus">${t('loading')}</p><div id="rList"></div><button class="btn hi mt2" data-act="refresh">⟳ ${t('refresh')}</button>`;
+}
+async function loadRating() {
+  const u = sheetUrl();
+  if (!u) return;
+  const period = ratingPeriod;
+  try {
+    const q = (u.includes('?') ? '&' : '?') + 'action=top&period=' + period + '&key=' + encodeURIComponent(CFG.key) + '&team=' + encodeURIComponent(S.team || '');
+    const j = await (await fetch(u + q, { redirect: 'follow' })).json();
+    if (tab !== 2 || period !== ratingPeriod) return;
+    if (!j.ok) throw new Error(j.error);
+    const rows = j.rows || [];
+    if (!rows.length) { $('rStatus').textContent = t('rating_empty'); return; }
+    $('rStatus').hidden = true;
+    $('rList').innerHTML = rows.map((r, i) => {
+      const me = String(r.nick).toLowerCase() === String(S.nick).toLowerCase();
+      const rank = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : String(i + 1);
+      const p = Math.round(r.pct);
+      return `<div class="card mt rrow ${me ? 'pc' : ''}"><span class="rank ${i < 3 ? 'medal' : ''}">${rank}</span>
+        <div class="grow"><b class="b17">${esc(r.nick)}${r.live ? ' •' : ''}</b><p class="m13 var">${t('rating_row', r.picks, fnum(r.hours), r.shifts)}</p></div>
+        <div class="right"><b class="b20">${fnum(r.rate)}/${t('h_short')}</b><p class="b13 ${p >= 100 ? 'tgood' : 'tbad'}">${p}%</p></div></div>`;
+    }).join('');
+  } catch (e) {
+    if (tab === 2 && $('rStatus')) $('rStatus').textContent = t('net_error', e.message || e);
+  }
+}
+
+function settingsHtml() {
+  const f = (label, key, type) => `<p class="lbl mt">${t(label)}</p><input class="field" data-key="${key}" type="${type === 'url' ? 'url' : 'text'}" ${type === 'number' ? 'inputmode="decimal" autocomplete="off"' : ''} value="${esc(S[key] === 0 && ['rate', 'nightBonus'].includes(key) ? '' : S[key])}">`;
+  const tg = (label, key) => `<label class="toggle mt"><span class="grow">${t(label)}</span><input type="checkbox" data-bkey="${key}" ${S[key] ? 'checked' : ''}><i></i></label>`;
+  const opt = (label, sel, attr) => `<button class="opt mt ${sel ? 'sel' : ''}" ${attr}>${sel ? '◉' : '○'}&nbsp; ${label}</button>`;
+  const u = sheetUrl();
+  const link = !u ? `<p class="b14 tbad mt">${t('s_link_none')}</p>` : `<p class="b14 tgood mt">${S.url ? t('s_link_own') : t('s_link_auto')}</p>`;
+  const notif = ('Notification' in window) && Notification.permission === 'default' && (!isIOS || standalone);
+  return `<header><h1>${t('tab_settings')}</h1></header>
+  <h3>${t('s_theme')}</h3>
+  ${['th_dark', 'th_amoled', 'th_light', 'th_color'].map((l, i) => opt(t(l), S.theme === i, `data-theme="${i}"`)).join('')}
+  <h3>${t('s_profile')}</h3>
+  ${f('s_nick', 'nick')}${f('s_team', 'team')}${link}${f('s_url', 'url', 'url')}${tg('s_live', 'live')}
+  <h3>${t('s_norm')}</h3>
+  ${f('s_norm_per_hour', 'norm', 'number')}${f('s_idle_limit', 'idle', 'number')}${f('s_warn_before', 'warn', 'number')}
+  ${tg('s_repeat', 'repeat')}${tg('s_break_norm', 'breakNoNorm')}${tg('w_sound', 'sound')}
+  ${notif ? `<button class="btn hi mt" data-act="notif">🔔 ${t('w_notif')}</button>` : ''}
+  <button class="btn hi mt" data-act="test">📳 ${t('s_test_alarm')}</button>
+  <h3>${t('s_time')}</h3>
+  ${opt(t('s_round_up'), S.round === 0, 'data-round="0"')}${opt(t('s_round_near'), S.round === 1, 'data-round="1"')}
+  <h3>${t('s_pay')}</h3>
+  ${f('s_rate', 'rate', 'number')}${f('s_night_bonus', 'nightBonus', 'number')}
+  <div class="row gap"><div class="grow">${f('s_night_from', 'nightFrom', 'number')}</div><div class="grow">${f('s_night_to', 'nightTo', 'number')}</div></div>
+  ${f('s_unpaid_break', 'unpaidBreak', 'number')}${f('s_netto_pct', 'netto', 'number')}
+  <p class="hint mt">${t('s_pay_hint')}</p>
+  <h3>${t('s_app')}</h3>
+  ${tg('s_screen_on', 'screenOn')}
+  <a class="btn hi mt" href="https://github.com/${CFG.repo}/releases/latest/download/LPP-Stats.apk">🤖 ${t('w_android_app')}</a>
+  <p class="hint mt2">${esc(t('about', CFG.version + ' (web)'))}</p>`;
+}
+
+// ------------------------------------------------------------------ dialogs (native prompt/confirm: light & reliable on phones)
+function askNumber(title, value, min, max) {
+  const r = prompt(title, String(value));
+  if (r == null) return null;
+  const n = parseInt(r, 10);
+  return isFinite(n) ? Math.max(min, Math.min(max, n)) : null;
+}
+function askNick() {
+  const n = (prompt(t('nick_title') + '\n' + t('nick_msg'), S.nick || '') || '').trim();
+  if (n) { S.nick = n.slice(0, 24); saveS(); }
+  return !!S.nick;
+}
+
+// ------------------------------------------------------------------ events
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-act],[data-tab],[data-hours],[data-month],[data-period],[data-theme],[data-round]');
+  if (!b) return;
+  alarm.unlock();
+  const d = b.dataset;
+  if (d.tab) return show(+d.tab);
+  if (d.hours) { selHours = +d.hours; return render(); }
+  if (d.month) { monthOffset = Math.min(0, monthOffset + +d.month); return render(); }
+  if (d.period) { ratingPeriod = d.period; return render(); }
+  if (d.theme) { S.theme = +d.theme; saveS(); applyTheme(); return render(); }
+  if (d.round) { S.round = +d.round; saveS(); return render(); }
+  switch (d.act) {
+    case 'customHours': { const n = askNumber(t('shift_length'), selHours, 1, 24); if (n) { selHours = n; render(); } break; }
+    case 'start':
+      if (!S.nick && !askNick()) return;
+      if ('Notification' in window && Notification.permission === 'default' && !isIOS) Notification.requestPermission();
+      startShift(selHours); render(); applyWake(); break;
+    case 'planned': { const n = askNumber(t('shift_length'), SH.plannedH, 1, 24); if (n) { SH.plannedH = n; saveSh(); update(); } break; }
+    case 'editPicks': { const n = askNumber(t('edit_picks'), picksCount(SH), 0, 9999); if (n != null) { setPicks(n); update(); } break; }
+    case 'editStart': {
+      const r = prompt(t('edit_start') + ' (HH:MM)', hm(SH.startR));
+      const m = r && r.match(/^(\d{1,2})[:.](\d{2})$/);
+      if (m) {
+        const d2 = new Date(SH.startR); d2.setHours(+m[1], +m[2], 0, 0);
+        let tt = d2.getTime(); const now = Date.now();
+        if (tt > now + 2 * HOUR) tt -= 24 * HOUR;
+        if (tt < now - 26 * HOUR) tt += 24 * HOUR;
+        SH.startR = tt; if (SH.startRaw > tt) SH.startRaw = tt; saveSh(); update();
+      }
+      break;
+    }
+    case 'pause': SH.pausedAt ? resume() : pause(); update(); break;
+    case 'end': {
+      const r = snapshot(Date.now(), true);
+      let msg = t('end_confirm_title') + '\n\n' + t('end_confirm_msg', hm(r.endR), fnum(r.paidH), r.picks, pct(r));
+      if (num(S.rate, 0) > 0) msg += '\n' + t('earned_now', money(r.pay));
+      if (confirm(msg)) { endShift(); document.title = 'LPP Stats'; render(); applyWake(); }
+      break;
+    }
+    case 'csv': exportCsv(); break;
+    case 'refresh': syncLive(true); render(); break;
+    case 'install': if (installEvt) { installEvt.prompt(); installEvt = null; } break;
+    case 'notif': Notification.requestPermission().then(() => render()); break;
+    case 'test': alarm.beep([[1200, 0.35], [900, 0.35], [1200, 0.35]]); alarm.vibrate([700, 250, 700]); alarm.notify(t('n_over', num(S.idle, 5))); break;
+  }
+});
+
+// +1 / −1 on pointerdown: fastest response on touch screens
+$('plus').addEventListener('pointerdown', (e) => { e.preventDefault(); doPlus(); });
+$('minus').addEventListener('pointerdown', (e) => { e.preventDefault(); doMinus(); });
+function doPlus() {
+  if (!SH) return;
+  const now = Date.now();
+  if (now - lastPlus < 600) return; // protects from an accidental double tap
+  lastPlus = now;
+  alarm.unlock(); plus(); alarm.vibrate(25);
+  const p = $('plus'); p.classList.remove('pop'); void p.offsetWidth; p.classList.add('pop');
+  update(); syncLive(false);
+}
+function doMinus() { if (!SH) return; minus(); alarm.vibrate([15, 40, 15]); update(); }
+document.addEventListener('keydown', (e) => {
+  if (tab !== 0 || !SH || /input|textarea/i.test(document.activeElement.tagName)) return;
+  if (e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadAdd') { e.preventDefault(); doPlus(); }
+  else if (e.code === 'Backspace' || e.code === 'NumpadSubtract') { e.preventDefault(); doMinus(); }
+});
+
+// long-press a history card to delete it
+let lpTimer = null;
+document.addEventListener('pointerdown', (e) => {
+  const c = e.target.closest('[data-del]');
+  if (!c) return;
+  lpTimer = setTimeout(() => {
+    if (confirm(t('delete_shift_q'))) { HIST = HIST.filter((o) => o.id !== c.dataset.del); saveH(); render(); }
+  }, 650);
+});
+['pointerup', 'pointercancel', 'pointermove'].forEach((ev) => document.addEventListener(ev, () => clearTimeout(lpTimer)));
+
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.dataset.key) {
+    const k = el.dataset.key;
+    S[k] = typeof DEF[k] === 'number' ? num(el.value, k === 'rate' || k === 'nightBonus' ? 0 : DEF[k]) : el.value.trim();
+    saveS();
+  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); }
+});
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { update(); applyWake(); flushPending(); } });
+
+// ------------------------------------------------------------------ boot
+applyTheme();
+render();
+setInterval(() => { const now = Date.now(); alarm.tick(now); update(); }, 1000);
+loadConfig();
+if (!S.nick) setTimeout(() => { if (askNick()) render(); }, 400);
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
