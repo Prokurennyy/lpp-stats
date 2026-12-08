@@ -137,6 +137,18 @@ function minus() {
   if (SH.picks.length) SH.picks.pop(); else SH.adjust--;
   saveSh();
 }
+let staleAsked = 0;
+function askStale() { // shift left running long past its planned end → offer to close it at the planned end
+  const now = Date.now();
+  if (!SH || now - staleAsked < 30 * MIN) return;
+  const end = SH.startR + SH.plannedH * HOUR;
+  if (now - end < 3 * HOUR) return;
+  staleAsked = now;
+  const d = new Date(SH.startR);
+  setTimeout(() => {
+    if (SH && confirm(t('stale_title') + '\n\n' + t('stale_msg', pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + ' ' + hm(SH.startR), hm(end)))) { endShift(end); render(); }
+  }, 300);
+}
 function setPicks(n) { SH.adjust = Math.max(0, n) - SH.picks.length; saveSh(); }
 function startProc() {
   const now = Date.now();
@@ -162,11 +174,11 @@ function snapshot(endRaw, finished) {
     nightH: night, pay: pay(paid), overCount: SH.overCount, overMin: Math.floor(SH.overMs / MIN),
     kind: shiftKind(startR), bestHour: bestHour(startR, SH.picks), procMin: Math.floor(procMs(SH, endRaw) / MIN), finished };
 }
-function endShift() {
+function endShift(at) {
   if (SH.pausedAt) resume();
   if (SH.procAt) endProc();
   pushDisarm();
-  const rec = snapshot(Date.now(), true);
+  const rec = snapshot(at || Date.now(), true);
   HIST.push(rec); saveH();
   SH = null; saveSh();
   submit(rec, false);
@@ -779,11 +791,13 @@ document.addEventListener('click', (e) => {
       const r = prompt(t('edit_start') + ' (HH:MM)', hm(SH.startR));
       const m = r && r.match(/^(\d{1,2})[:.](\d{2})$/);
       if (m) {
-        const d2 = new Date(SH.startR); d2.setHours(+m[1], +m[2], 0, 0);
+        const d2 = new Date(); d2.setHours(+m[1], +m[2], 0, 0); // today at HH:MM (yesterday if still ahead)
         let tt = d2.getTime(); const now = Date.now();
         if (tt > now + 2 * HOUR) tt -= 24 * HOUR;
-        if (tt < now - 26 * HOUR) tt += 24 * HOUR;
-        SH.startR = tt; if (SH.startRaw > tt) SH.startRaw = tt; saveSh(); update();
+        SH.startR = tt; if (SH.startRaw > tt) SH.startRaw = tt;
+        const before = SH.picks.length; SH.picks = SH.picks.filter((p) => p >= tt - MIN); // drop picks from before the new start
+        if (SH.picks.length < before && SH.adjust < 0) SH.adjust = 0;
+        saveSh(); barsKey = ''; update();
       }
       break;
     }
@@ -857,11 +871,12 @@ document.addEventListener('input', (e) => {
     if (k === 'remindTime' || k === 'remindBefore') pushRemindSoon();
   } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); if (el.dataset.bkey === 'remindOn') { pushRemind(); render(); } }
 });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { update(); applyWake(); flushPending(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { update(); applyWake(); flushPending(); askStale(); } });
 
 // ------------------------------------------------------------------ boot
 applyTheme();
 render();
+askStale();
 // the alarm keeps ticking; the screen is only redrawn while it is visible (saves battery)
 setInterval(() => { const now = Date.now(); alarm.tick(now); if (!document.hidden) update(); }, 1000);
 loadConfig().then(() => { register(false); pushRefresh(); pushRemind(); });
