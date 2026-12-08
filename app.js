@@ -85,6 +85,7 @@ function bestHour(startR, picks) {
 }
 // breaks are part of the shift: 8 h → break8 min, 12 h → break12 min (same as Calc.java)
 const breakMin = (h) => Math.max(0, num(h >= 12 ? S.break12 : S.break8, h >= 12 ? 45 : 30));
+const hms = (ms) => { const x = Math.floor(Math.max(0, ms) / 1000), p = (n) => String(n).padStart(2, '0'); return x >= 3600 ? Math.floor(x / 3600) + ':' + p(Math.floor(x / 60) % 60) + ':' + p(x % 60) : Math.floor(x / 60) + ':' + p(x % 60); };
 const procMs = (sh, now) => (sh.procTotal || 0) + (sh.procAt ? Math.max(0, now - Math.max(sh.procAt, sh.startR)) : 0);
 const shiftTarget = (h, proc) => normFor(Math.max(0, h * HOUR - breakMin(h) * MIN - (proc || 0)), num(S.norm, 22));
 const idleStopped = (sh) => !!(sh.pausedAt || sh.procAt);
@@ -498,7 +499,7 @@ function update() {
   $('bProc').textContent = onProc ? '↩ ' + t('proc_back') : '🔄 ' + t('proc_btn');
   $('bPause').style.display = onProc ? 'none' : '';
   if (onProc) {
-    cls = 'ter'; $('vIdleT').textContent = t('on_proc'); $('vIdle').textContent = dur(now - SH.procAt); bI.style.width = '0%';
+    cls = 'ter'; $('vIdleT').textContent = t('on_proc'); $('vIdle').textContent = hms(now - SH.procAt); bI.style.width = '0%';
   } else if (paused) {
     cls = 'sec'; $('vIdleT').textContent = t('on_pause_short'); $('vIdle').textContent = mmss(now - SH.pausedAt);
     bI.style.width = '0%'; $('bPause').textContent = '▶ ' + t('resume'); $('bPause').className = 'btn pri';
