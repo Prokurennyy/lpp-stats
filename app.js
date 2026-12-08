@@ -40,7 +40,7 @@ const saveS = () => save('settings', S);
 const saveSh = () => save('shift', SH);
 const saveH = () => save('history', HIST);
 const num = (v, d) => { const x = parseFloat(String(v).replace(',', '.')); return isFinite(x) ? x : d; };
-const sheetUrl = () => (S.url || '').trim() || CFG.sheetUrl || load('remoteUrl', '');
+const sheetUrl = () => (S.url || '').trim() || load('remoteUrl', '') || CFG.sheetUrl;
 
 // ------------------------------------------------------------------ calc (port of Calc.java)
 function roundHour(ms, mode) {
