@@ -1,1 +1,1 @@
-window.LPP_CFG={"version": "1.0", "key": "nhswfR4hiT7JRncy2NBq97Xt", "repo": "Prokurennyy/lpp-stats", "sheetUrl": ""};
+window.LPP_CFG={"version": "1.1", "key": "nhswfR4hiT7JRncy2NBq97Xt", "repo": "Prokurennyy/lpp-stats", "sheetUrl": "https://script.google.com/macros/s/AKfycbxpDkAOvr0O6AMbXzceorLAN47mVvxaB42JYme7VneqSc9vdCh4avx80-v3GBg2xDG_nw/exec"};

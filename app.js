@@ -151,9 +151,23 @@ function submit(rec, live) {
   const body = payload(rec, live);
   post(body).catch(() => { if (!live) addPending(body); });
 }
+function deviceId() {
+  let d = load('device', '');
+  if (!d) { d = uuid(); save('device', d); }
+  return d;
+}
+/** Puts the nick into the shared rating (with zero) right away; refreshes once a day. */
+function register(force) {
+  const u = sheetUrl();
+  if (!S.nick || !u) return;
+  const sig = S.nick + '|' + (S.team || '') + '|' + u, now = Date.now();
+  if (!force && sig === load('regSig', '') && now - load('regAt', 0) < 24 * HOUR) return;
+  post({ action: 'register', key: CFG.key, nick: S.nick, team: S.team || '', device: deviceId(), platform: isIOS ? 'ios-web' : 'web', version: CFG.version })
+    .then(() => { save('regSig', sig); save('regAt', Date.now()); }).catch(() => {});
+}
 function addPending(b) { const p = load('pending', []); p.push(b); save('pending', p); }
 function flushPending() {
-  if (!sheetUrl()) return;
+  if (!sheetUrl() || !S.nick) return;
   const p = load('pending', []);
   if (!p.length) return;
   save('pending', []);
@@ -171,7 +185,7 @@ async function loadConfig() {
   for (const u of urls) {
     try {
       const j = await (await fetch(u, { cache: 'no-store' })).json();
-      if (j.sheetUrl && String(j.sheetUrl).startsWith('https://')) { save('remoteUrl', j.sheetUrl.trim()); flushPending(); return; }
+      if (j.sheetUrl && String(j.sheetUrl).startsWith('https://')) { save('remoteUrl', j.sheetUrl.trim()); flushPending(); register(false); return; }
     } catch (e) { /* try next */ }
   }
 }
@@ -268,7 +282,7 @@ function renderNav() {
   const icons = ['⏱', '📋', '🏆', '⚙'], names = ['tab_shift', 'tab_history', 'tab_rating', 'tab_settings'];
   $('nav').innerHTML = names.map((n, i) => `<button class="tab ${i === tab ? 'sel' : ''}" data-tab="${i}"><span>${icons[i]}</span>${t(n)}</button>`).join('');
 }
-function show(i) { tab = i; render(); applyWake(); }
+function show(i) { if (tab === 3 && i !== 3) { register(false); flushPending(); } tab = i; render(); applyWake(); }
 
 function render() {
   renderNav();
@@ -481,14 +495,14 @@ async function loadRating() {
     if (!j.ok) throw new Error(j.error);
     const rows = j.rows || [];
     if (!rows.length) { $('rStatus').textContent = t('rating_empty'); return; }
-    $('rStatus').hidden = true;
+    $('rStatus').textContent = t('users_count', j.users != null ? j.users : rows.length);
     $('rList').innerHTML = rows.map((r, i) => {
       const me = String(r.nick).toLowerCase() === String(S.nick).toLowerCase();
-      const rank = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : String(i + 1);
-      const p = Math.round(r.pct);
-      return `<div class="card mt rrow ${me ? 'pc' : ''}"><span class="rank ${i < 3 ? 'medal' : ''}">${rank}</span>
+      const p = Math.round(r.pct), zero = !r.picks && !r.hours;
+      const rank = zero ? '·' : i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : String(i + 1);
+      return `<div class="card mt rrow ${me ? 'pc' : ''}"><span class="rank ${i < 3 && !zero ? 'medal' : ''}">${rank}</span>
         <div class="grow"><b class="b17">${esc(r.nick)}${r.live ? ' •' : ''}</b><p class="m13 var">${t('rating_row', r.picks, fnum(r.hours), r.shifts)}</p></div>
-        <div class="right"><b class="b20">${fnum(r.rate)}/${t('h_short')}</b><p class="b13 ${p >= 100 ? 'tgood' : 'tbad'}">${p}%</p></div></div>`;
+        <div class="right"><b class="b20">${zero ? '—' : fnum(r.rate) + '/' + t('h_short')}</b><p class="b13 ${zero ? 'var' : p >= 100 ? 'tgood' : 'tbad'}">${zero ? t('no_shifts') : p + '%'}</p></div></div>`;
     }).join('');
   } catch (e) {
     if (tab === 2 && $('rStatus')) $('rStatus').textContent = t('net_error', e.message || e);
@@ -534,7 +548,7 @@ function askNumber(title, value, min, max) {
 }
 function askNick() {
   const n = (prompt(t('nick_title') + '\n' + t('nick_msg'), S.nick || '') || '').trim();
-  if (n) { S.nick = n.slice(0, 24); saveS(); }
+  if (n) { S.nick = n.slice(0, 24); saveS(); register(true); flushPending(); }
   return !!S.nick;
 }
 
@@ -620,6 +634,7 @@ document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.key) {
     const k = el.dataset.key;
+    if (k === 'nick' && !el.value.trim()) return; // the nick can't be erased
     S[k] = typeof DEF[k] === 'number' ? num(el.value, k === 'rate' || k === 'nightBonus' ? 0 : DEF[k]) : el.value.trim();
     saveS();
   } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); }
@@ -630,6 +645,6 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 applyTheme();
 render();
 setInterval(() => { const now = Date.now(); alarm.tick(now); update(); }, 1000);
-loadConfig();
+loadConfig().then(() => register(false));
 if (!S.nick) setTimeout(() => { if (askNick()) render(); }, 400);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
