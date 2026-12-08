@@ -32,7 +32,7 @@ function save(k, v) {
 }
 const DEF = { nick: '', team: '', url: '', norm: 22, idle: 5, warn: 60, repeat: true,
   rate: 0, break8: 30, break12: 45, breaksPaid: true, screenOn: true, live: true,
-  theme: 0, sound: true, lastHours: 8 };
+  theme: 0, sound: true, lastHours: 8, schedule: '06:00, 14:00, 18:00, 22:00', pin: '', autoBackup: true };
 let S = Object.assign({}, DEF, load('settings', {}));
 let SH = load('shift', null);          // running shift or null
 let HIST = load('history', []);
@@ -63,6 +63,25 @@ function nightHours(from, to, nf, nt) {
   return total / HOUR;
 }
 const normFor = (w, perH) => Math.floor(perH * w / HOUR + 1e-9);
+// nearest scheduled start within ±60 min, or -1 (same as Calc.scheduledStart)
+function scheduledStart(now, schedule) {
+  let best = -1, bestD = Infinity;
+  for (const m of String(schedule || '').matchAll(/(\d{1,2})[:.](\d{2})/g)) {
+    const h = +m[1], mi = +m[2];
+    if (h > 23 || mi > 59) continue;
+    for (let d = -1; d <= 1; d++) {
+      const c = new Date(now); c.setDate(c.getDate() + d); c.setHours(h, mi, 0, 0);
+      const dist = Math.abs(c.getTime() - now);
+      if (dist <= 60 * MIN && dist < bestD) { bestD = dist; best = c.getTime(); }
+    }
+  }
+  return best;
+}
+function bestHour(startR, picks) {
+  const slots = {}; let best = 0;
+  picks.forEach((p) => { const k = Math.max(0, Math.floor((p - startR) / HOUR)); slots[k] = (slots[k] || 0) + 1; best = Math.max(best, slots[k]); });
+  return best;
+}
 // breaks are part of the shift: 8 h → break8 min, 12 h → break12 min (same as Calc.java)
 const breakMin = (h) => Math.max(0, num(h >= 12 ? S.break12 : S.break8, h >= 12 ? 45 : 30));
 const shiftTarget = (h) => normFor(Math.max(0, h * HOUR - breakMin(h) * MIN), num(S.norm, 22));
@@ -92,9 +111,10 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' +
 // ------------------------------------------------------------------ shift actions (port of Store.java)
 function startShift(hours) {
   const now = Date.now();
-  const startR = now; // exact time: being late costs paid minutes
+  const sched = scheduledStart(now, S.schedule);
+  const startR = sched > 0 ? Math.max(now, sched) : now; // early press isn't paid, being late is deducted
   SH = { id: uuid(), startRaw: now, startR, plannedH: hours, picks: [], adjust: 0, pausedAt: 0, pausedTotal: 0,
-    idleBase: (startR > now && startR - now <= 15 * MIN) ? startR : now, overCount: 0, overMs: 0, lastSync: 0 };
+    idleBase: Math.max(now, startR), sched: Math.max(0, sched), overCount: 0, overMs: 0, lastSync: 0 };
   S.lastHours = hours; saveS(); saveSh();
   alarm.reset();
 }
@@ -124,7 +144,7 @@ function snapshot(endRaw, finished) {
   return { id: SH.id, startRaw: SH.startRaw, startR, endRaw, endR, plannedH: SH.plannedH, picks: picksCount(SH),
     workMin: Math.floor(w / MIN), norm: normFor(w, num(S.norm, 22)), normPerHour: num(S.norm, 22), paidH: paid,
     nightH: night, pay: pay(paid), overCount: SH.overCount, overMin: Math.floor(SH.overMs / MIN),
-    kind: shiftKind(startR), finished };
+    kind: shiftKind(startR), bestHour: bestHour(startR, SH.picks), finished };
 }
 function endShift() {
   if (SH.pausedAt) resume();
@@ -132,6 +152,7 @@ function endShift() {
   HIST.push(rec); saveH();
   SH = null; saveSh();
   submit(rec, false);
+  if (S.pin && S.autoBackup) backup(false);
   return rec;
 }
 const pct = (r) => r.norm > 0 ? Math.round(100 * r.picks / r.norm) : 0;
@@ -140,7 +161,7 @@ const pct = (r) => r.norm > 0 ? Math.round(100 * r.picks / r.norm) : 0;
 function payload(rec, live) {
   return { action: 'submit', key: CFG.key, nick: S.nick, team: S.team, id: rec.id,
     date: new Date(rec.startR).toISOString().slice(0, 10), start: rec.startR, end: rec.endR,
-    hours: Math.round(rec.workMin / 60 * 100) / 100, picks: rec.picks, norm: rec.norm, kind: rec.kind, live };
+    hours: Math.round(rec.workMin / 60 * 100) / 100, picks: rec.picks, norm: rec.norm, kind: rec.kind, live, streak: streak() };
 }
 async function post(body) {
   const u = sheetUrl();
@@ -324,6 +345,7 @@ function idleHtml() {
   </div>
   <div class="card sec mt"><b>${t('how_title')}</b><p>${t('how_text', fnum(num(S.norm, 22)), num(S.idle, 5))}</p>
     ${isIOS ? `<p class="mt"><b>⚠ ${t('w_ios_warn')}</b></p>` : `<p class="hint mt">${t('w_keys')}</p>`}</div>
+  ${recordsCard()}
   ${weekLine(Date.now()) ? `<div class="card pc mt"><p class="lbl">${t('week_title')}</p><p class="b16">${weekLine(Date.now())}</p></div>` : ''}
   ${last ? `<p class="lbl mt2">${t('last_shift')}</p>${last}` : ''}`;
 }
@@ -358,7 +380,10 @@ function update() {
   if (tab !== 0) return;
   if (!SH) {
     const h = $('startHint');
-    if (h) h.textContent = t('start_round_hint', hm(now), hm(now + selHours * HOUR));
+    if (h) {
+      const sc = scheduledStart(now, S.schedule);
+      h.textContent = sc > 0 ? t('start_sched_hint', hm(sc), hm(sc + selHours * HOUR)) : t('start_round_hint', hm(now), hm(now + selHours * HOUR));
+    }
     return;
   }
   if (!$('vPicks')) return;
@@ -439,6 +464,44 @@ function renderBars(now, perH) {
   el.innerHTML = html + `<div class="normline" style="bottom:calc(18px + (100% - 18px) * ${perH / max})"></div>`;
 }
 
+function streak() {
+  let n = 0;
+  for (let k = HIST.length - 1; k >= 0; k--) {
+    const o = HIST[k];
+    if (!o || o.workMin < 60) continue;
+    if (o.norm > 0 && o.picks >= o.norm) n++; else break;
+  }
+  return n;
+}
+function recordsLine() {
+  let bp = 0, bpct = 0, bh = 0;
+  HIST.forEach((o) => { if (o.workMin >= 60) { bp = Math.max(bp, o.picks); bpct = Math.max(bpct, pct(o)); bh = Math.max(bh, o.bestHour || 0); } });
+  if (!bp) return null;
+  return t('records_line', streak(), bp, bpct) + (bh ? ' · ' + t('best_hour', bh) : '');
+}
+const recordsCard = () => { const r = recordsLine(); return r ? `<div class="card sec mt"><p class="lbl">${t('records_title')}</p><p class="b15">${r}</p></div>` : ''; };
+async function backup(manual) {
+  if (!S.nick || !/^\d{4,8}$/.test(String(S.pin)) || !sheetUrl()) { if (manual) alert(t('backup_need_pin')); return; }
+  try {
+    await post({ action: 'backup', key: CFG.key, nick: S.nick, pin: String(S.pin), data: JSON.stringify(HIST) });
+    save('backupAt', Date.now());
+    if (manual) alert(t('backup_ok'));
+    if (tab === 3) render();
+  } catch (e) { alert(t('backup_fail', e.message || e)); }
+}
+async function restore() {
+  if (!S.nick || !/^\d{4,8}$/.test(String(S.pin)) || !sheetUrl()) { alert(t('backup_need_pin')); return; }
+  if (!confirm(t('restore_q'))) return;
+  try {
+    const j = await post({ action: 'restore', key: CFG.key, nick: S.nick, pin: String(S.pin) });
+    const ids = new Set(HIST.map((o) => o.id));
+    let added = 0;
+    JSON.parse(j.data || '[]').forEach((o) => { if (o && !ids.has(o.id)) { HIST.push(o); added++; } });
+    HIST.sort((a, b) => a.startR - b.startR); saveH();
+    alert(t('restore_ok', added)); render();
+  } catch (e) { alert(t('backup_fail', e.message || e)); }
+}
+
 function weekLine(now) {
   const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
   const from = d.getTime();
@@ -477,6 +540,7 @@ function historyHtml() {
     ${g(['sum_avg', 'sum_pct', 'sum_over'], [workH > 0 ? fnum(picks / workH) : '—', norm > 0 ? Math.round(100 * picks / norm) + '%' : '—', over])}
     ${num(S.rate, 0) > 0 || brutto > 0 ? `<div class="grid"><div><b>${money(brutto)}</b><small>${t('sum_pay')}</small></div></div>` : ''}
   </div>
+  ${monthOffset === 0 ? recordsCard() : ''}
   <button class="btn tonal mt" data-act="csv">⬇ ${t('export_csv')}</button>
   ${list.length ? list.map(histCard).join('') + `<p class="hint mt">${t('long_press_delete')}</p>` : `<p class="hint center mt3">${t('history_empty')}</p>`}`;
 }
@@ -517,9 +581,10 @@ async function loadRating() {
     $('rList').innerHTML = rows.map((r, i) => {
       const me = String(r.nick).toLowerCase() === String(S.nick).toLowerCase();
       const p = Math.round(r.pct), zero = !r.picks && !r.hours;
-      const rank = zero ? '·' : i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : String(i + 1);
-      return `<div class="card mt rrow ${me ? 'pc' : ''}"><span class="rank ${i < 3 && !zero ? 'medal' : ''}">${rank}</span>
-        <div class="grow"><b class="b17">${esc(r.nick)}${r.live ? ' •' : ''}${r.tag === 'tester' ? ` <span class="tag">${t('tester')}</span>` : ''}</b><p class="m13 var">${t('rating_row', r.picks, fnum(r.hours), r.shifts)}</p></div>
+      const sus = r.tag === 'suspect';
+      const rank = zero ? '·' : sus ? '⚠' : i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : String(i + 1);
+      return `<div class="card mt rrow ${me ? 'pc' : ''}"><span class="rank ${i < 3 && !zero && !sus ? 'medal' : ''}">${rank}</span>
+        <div class="grow"><b class="b17">${esc(r.nick)}${r.live ? ' •' : ''}${r.streak >= 2 ? ' 🔥' + r.streak : ''}${r.tag === 'tester' ? ` <span class="tag">${t('tester')}</span>` : ''}${r.tag === 'suspect' ? ` <span class="tag warnt">⚠ ${t('suspect')}</span>` : ''}</b><p class="m13 var">${t('rating_row', r.picks, fnum(r.hours), r.shifts)}</p></div>
         <div class="right"><b class="b20">${zero ? '—' : fnum(r.rate) + '/' + t('h_short')}</b><p class="b13 ${zero ? 'var' : p >= 100 ? 'tgood' : 'tbad'}">${zero ? t('no_shifts') : p + '%'}</p></div></div>`;
     }).join('');
   } catch (e) {
@@ -550,6 +615,14 @@ function settingsHtml() {
   <h3>${t('s_pay')}</h3>
   ${f('s_rate', 'rate', 'number')}
   <p class="hint mt">${t('s_pay_hint')}</p>
+  <h3>${t('s_schedule')}</h3>
+  ${f('s_schedule_field', 'schedule')}
+  <p class="hint mt">${t('s_schedule_hint')}</p>
+  <h3>${t('s_backup')}</h3>
+  <p class="lbl mt">${t('s_pin')}</p><input class="field" data-key="pin" type="password" inputmode="numeric" autocomplete="off" value="${esc(S.pin || '')}">
+  ${tg('s_auto_backup', 'autoBackup')}
+  <p class="hint mt">${load('backupAt', 0) ? t('backup_last', new Date(load('backupAt', 0)).toLocaleString()) : t('s_backup_hint')}</p>
+  <div class="row gap mt"><button class="btn hi grow" data-act="backup">☁ ${t('backup_now')}</button><button class="btn hi grow" data-act="restore">⤓ ${t('restore_now')}</button></div>
   <h3>${t('s_app')}</h3>
   ${tg('s_screen_on', 'screenOn')}
   <a class="btn hi mt" href="https://github.com/${CFG.repo}/releases/latest/download/LPP-Stats.apk">🤖 ${t('w_android_app')}</a>
@@ -609,6 +682,8 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'csv': exportCsv(); break;
+    case 'backup': backup(true); break;
+    case 'restore': restore(); break;
     case 'delShift': deleteShift(d.id); break;
     case 'refresh': syncLive(true); render(); break;
     case 'install': if (installEvt) { installEvt.prompt(); installEvt = null; } break;
