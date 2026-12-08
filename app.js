@@ -116,7 +116,7 @@ function startShift(hours) {
   SH = { id: uuid(), startRaw: now, startR, plannedH: hours, picks: [], adjust: 0, pausedAt: 0, pausedTotal: 0,
     idleBase: Math.max(now, startR), sched: Math.max(0, sched), overCount: 0, overMs: 0, lastSync: 0 };
   S.lastHours = hours; saveS(); saveSh();
-  alarm.reset();
+  alarm.reset(); pushArm();
 }
 function closeGap(now) {
   const limit = Math.max(1, num(S.idle, 5)) * MIN, gap = now - SH.idleBase;
@@ -125,7 +125,7 @@ function closeGap(now) {
 function plus() {
   const now = Date.now();
   if (SH.pausedAt) { SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; } else closeGap(now);
-  SH.picks.push(now); SH.idleBase = now; saveSh(); alarm.reset();
+  SH.picks.push(now); SH.idleBase = now; saveSh(); alarm.reset(); pushArm();
 }
 function minus() {
   if (picksCount(SH) === 0) return;
@@ -133,8 +133,8 @@ function minus() {
   saveSh();
 }
 function setPicks(n) { SH.adjust = Math.max(0, n) - SH.picks.length; saveSh(); }
-function pause() { const now = Date.now(); closeGap(now); SH.pausedAt = now; saveSh(); }
-function resume() { const now = Date.now(); if (!SH.pausedAt) return; SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; SH.idleBase = now; saveSh(); alarm.reset(); }
+function pause() { const now = Date.now(); closeGap(now); SH.pausedAt = now; saveSh(); pushDisarm(); }
+function resume() { const now = Date.now(); if (!SH.pausedAt) return; SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; SH.idleBase = now; saveSh(); alarm.reset(); pushArm(); }
 function snapshot(endRaw, finished) {
   const startR = SH.startR;
   const endR = Math.max(startR, endRaw);
@@ -148,6 +148,7 @@ function snapshot(endRaw, finished) {
 }
 function endShift() {
   if (SH.pausedAt) resume();
+  pushDisarm();
   const rec = snapshot(Date.now(), true);
   HIST.push(rec); saveH();
   SH = null; saveSh();
@@ -210,6 +211,7 @@ async function loadConfig() {
   for (const u of urls) {
     try {
       const j = await (await fetch(u, { cache: 'no-store' })).json();
+      if (j.pushUrl && String(j.pushUrl).startsWith('https://')) save('pushUrl', String(j.pushUrl).trim().replace(/\/$/, ''));
       if (j.sheetUrl && String(j.sheetUrl).startsWith('https://')) { save('remoteUrl', j.sheetUrl.trim()); flushPending(); register(false); return; }
     } catch (e) { /* try next */ }
   }
@@ -265,6 +267,57 @@ const alarm = {
   },
 };
 
+// ------------------------------------------------------------------ push (idle alarm from the server, works on a locked iPhone)
+const pushUrl = () => load('pushUrl', '');
+const pushOn = () => !!load('pushSub', null) && 'Notification' in window && Notification.permission === 'granted';
+function urlB64ToBytes(s) {
+  const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+async function pushCall(path, extra) {
+  if (!pushUrl() || !pushOn()) return null;
+  const body = Object.assign({ device: deviceId(), sub: load('pushSub', null) }, extra || {});
+  try { return await (await fetch(pushUrl() + path, { method: 'POST', body: JSON.stringify(body) })).json(); }
+  catch (e) { return null; }
+}
+function pushArm() {
+  if (!SH || SH.pausedAt || !pushOn()) return;
+  const over = deadline(SH), warn = num(S.warn, 60) * 1000;
+  pushCall('/arm', {
+    overAt: over, warnAt: warn > 0 ? over - warn : 0, repeat: !!S.repeat,
+    texts: { warnTitle: t('n_warn', mmss(warn)), warnBody: t('n_over_text'), overTitle: t('n_over', num(S.idle, 5)), overBody: t('n_over_text') },
+  });
+}
+function pushDisarm() { pushCall('/disarm'); }
+async function pushEnable() {
+  if (!pushUrl()) return alert(t('push_unavailable'));
+  if (isIOS && !standalone) return alert(t('push_ios_install'));
+  if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) return alert(t('push_unsupported'));
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') return alert(t('push_denied'));
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const k = await (await fetch(pushUrl() + '/vapid')).json();
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToBytes(k.publicKey) });
+    }
+    save('pushSub', sub.toJSON());
+    await pushCall('/test', { title: t('push_on'), body: t('push_test_body') });
+    pushArm();
+    render();
+  } catch (e) { alert(t('push_fail', e.message || e)); }
+}
+async function pushRefresh() { // keep the stored subscription in sync with the browser
+  try {
+    if (!('serviceWorker' in navigator) || !('Notification' in window) || Notification.permission !== 'granted') return;
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) save('pushSub', sub.toJSON()); else save('pushSub', null);
+    pushArm();
+  } catch (e) { /* ignore */ }
+}
+
 // wake lock keeps the screen on during the shift (needed for the alarm on iPhone)
 let wakeLock = null;
 async function applyWake() {
@@ -307,7 +360,7 @@ function renderNav() {
   const icons = ['⏱', '📋', '🏆', '⚙'], names = ['tab_shift', 'tab_history', 'tab_rating', 'tab_settings'];
   $('nav').innerHTML = names.map((n, i) => `<button class="tab ${i === tab ? 'sel' : ''}" data-tab="${i}"><span>${icons[i]}</span>${t(n)}</button>`).join('');
 }
-function show(i) { if (tab === 3 && i !== 3) { register(false); flushPending(); } tab = i; render(); applyWake(); }
+function show(i) { if (tab === 3 && i !== 3) { register(false); flushPending(); pushArm(); } tab = i; render(); applyWake(); }
 
 function render() {
   renderNav();
@@ -344,7 +397,7 @@ function idleHtml() {
     <p class="hint center mt" id="startHint"></p>
   </div>
   <div class="card sec mt"><b>${t('how_title')}</b><p>${t('how_text', fnum(num(S.norm, 22)), num(S.idle, 5))}</p>
-    ${isIOS ? `<p class="mt"><b>⚠ ${t('w_ios_warn')}</b></p>` : `<p class="hint mt">${t('w_keys')}</p>`}</div>
+    ${isIOS && !pushOn() ? `<p class="mt"><b>⚠ ${t('w_ios_warn')}</b></p>` : `<p class="hint mt">${t('w_keys')}</p>`}</div>
   ${recordsCard()}
   ${weekLine(Date.now()) ? `<div class="card pc mt"><p class="lbl">${t('week_title')}</p><p class="b16">${weekLine(Date.now())}</p></div>` : ''}
   ${last ? `<p class="lbl mt2">${t('last_shift')}</p>${last}` : ''}`;
@@ -372,7 +425,7 @@ function activeHtml() {
   <div class="card ter mt"><p class="b18" id="vMoney"></p><p class="m14" id="vMoney2"></p></div>
   <div class="row mt2 gap"><button class="btn hi grow" data-act="editStart">${t('edit_start')}</button><button class="btn hi grow" data-act="editPicks">${t('edit_picks_short')}</button></div>
   <button class="btn danger mt" data-act="end">■ ${t('end_shift')}</button>
-  ${isIOS ? `<p class="hint center mt">⚠ ${t('w_ios_warn')}</p>` : ''}`;
+  ${isIOS && !pushOn() ? `<p class="hint center mt">⚠ ${t('w_ios_warn')}</p>` : ''}`;
 }
 
 function update() {
@@ -607,7 +660,10 @@ function settingsHtml() {
   <h3>${t('s_norm')}</h3>
   ${f('s_norm_per_hour', 'norm', 'number')}${f('s_idle_limit', 'idle', 'number')}${f('s_warn_before', 'warn', 'number')}
   ${tg('s_repeat', 'repeat')}${tg('w_sound', 'sound')}
-  ${notif ? `<button class="btn hi mt" data-act="notif">🔔 ${t('w_notif')}</button>` : ''}
+  ${!pushUrl() ? '' : `<h3>${t('push_title')}</h3>
+  ${pushOn() ? `<p class="b14 tgood mt">${t('push_on')}</p><button class="btn hi mt" data-act="pushTest">🔔 ${t('push_test')}</button>`
+    : `<button class="btn pri mt" data-act="pushEnable">🔔 ${t('push_enable')}</button>`}
+  <p class="hint mt">${t('push_hint')}</p>`}
   <button class="btn hi mt" data-act="test">📳 ${t('s_test_alarm')}</button>
   <h3>${t('s_breaks')}</h3>
   ${f('s_break8', 'break8', 'number')}${f('s_break12', 'break12', 'number')}${tg('s_breaks_paid', 'breaksPaid')}
@@ -683,6 +739,8 @@ document.addEventListener('click', (e) => {
     }
     case 'csv': exportCsv(); break;
     case 'backup': backup(true); break;
+    case 'pushEnable': pushEnable(); break;
+    case 'pushTest': pushCall('/test', { title: t('push_on'), body: t('push_test_body') }).then((r) => { if (!r || !r.ok) alert(t('push_fail', r ? r.status || r.error : 'network')); }); break;
     case 'restore': restore(); break;
     case 'delShift': deleteShift(d.id); break;
     case 'refresh': syncLive(true); render(); break;
@@ -745,6 +803,6 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 applyTheme();
 render();
 setInterval(() => { const now = Date.now(); alarm.tick(now); update(); }, 1000);
-loadConfig().then(() => register(false));
+loadConfig().then(() => { register(false); pushRefresh(); });
 if (!S.nick) setTimeout(() => { if (askNick()) render(); }, 400);
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || /^(127\.0\.0\.1|localhost)$/.test(location.hostname))) navigator.serviceWorker.register('sw.js').catch(() => {});
