@@ -456,7 +456,7 @@ function histCard(o) {
   let l3 = t('hist_line', o.picks, o.norm, workH > 0 ? fnum(o.picks / workH) : '—');
   if (o.overCount > 0) l3 += ' · ' + t('hist_over', o.overCount);
   return `<div class="card mt" data-del="${esc(o.id)}">
-    <div class="row"><b class="grow b16">${esc(day)} · ${kinds()[Math.max(0, Math.min(2, o.kind))]}</b><span class="diff ${p >= 100 ? 'good' : 'bad'}">${p}%</span></div>
+    <div class="row"><b class="grow b16">${esc(day)} · ${kinds()[Math.max(0, Math.min(2, o.kind))]}</b><span class="diff ${p >= 100 ? 'good' : 'bad'}">${p}%</span><button class="trash" data-act="delShift" data-id="${esc(o.id)}" aria-label="${t('delete')}">🗑</button></div>
     <p class="m14 var">${hm(o.startR)}–${hm(o.endR)} · ${t('paid_h', fnum(o.paidH))}</p>
     <p class="m14">${l3}</p>
     ${o.pay > 0 ? `<p class="b14 acc">${money(o.pay)}</p>` : ''}</div>`;
@@ -609,6 +609,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'csv': exportCsv(); break;
+    case 'delShift': deleteShift(d.id); break;
     case 'refresh': syncLive(true); render(); break;
     case 'install': if (installEvt) { installEvt.prompt(); installEvt = null; } break;
     case 'notif': Notification.requestPermission().then(() => render()); break;
@@ -636,15 +637,21 @@ document.addEventListener('keydown', (e) => {
 });
 
 // long-press a history card to delete it
-let lpTimer = null;
+function deleteShift(id) {
+  if (!id || !confirm(t('delete_shift_q'))) return;
+  HIST = HIST.filter((o) => o.id !== id); saveH(); render();
+}
+let lpTimer = null, lpX = 0, lpY = 0;
 document.addEventListener('pointerdown', (e) => {
   const c = e.target.closest('[data-del]');
-  if (!c) return;
-  lpTimer = setTimeout(() => {
-    if (confirm(t('delete_shift_q'))) { HIST = HIST.filter((o) => o.id !== c.dataset.del); saveH(); render(); }
-  }, 650);
+  if (!c || e.target.closest('.trash')) return;
+  lpX = e.clientX; lpY = e.clientY;
+  clearTimeout(lpTimer);
+  lpTimer = setTimeout(() => deleteShift(c.dataset.del), 650);
 });
-['pointerup', 'pointercancel', 'pointermove'].forEach((ev) => document.addEventListener(ev, () => clearTimeout(lpTimer)));
+document.addEventListener('pointermove', (e) => { if (Math.abs(e.clientX - lpX) > 12 || Math.abs(e.clientY - lpY) > 12) clearTimeout(lpTimer); });
+['pointerup', 'pointercancel'].forEach((ev) => document.addEventListener(ev, () => clearTimeout(lpTimer)));
+document.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-del]')) e.preventDefault(); });
 
 document.addEventListener('input', (e) => {
   const el = e.target;
