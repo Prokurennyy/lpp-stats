@@ -73,9 +73,9 @@ export async function sendPush(sub, data, keys, subject) {
       Authorization: await vapidAuth(sub.endpoint, keys, subject),
       'Content-Encoding': 'aes128gcm',
       'Content-Type': 'application/octet-stream',
-      TTL: '120',
+      TTL: data.tag === 'remind' ? '1800' : '300',
       Urgency: 'high',
-      Topic: 'lpp-idle',
+      Topic: 'lpp-' + String(data.tag || 'idle').replace(/[^a-z0-9-]/gi, '').slice(0, 20),
     },
     body,
   });

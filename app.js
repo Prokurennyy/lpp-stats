@@ -306,14 +306,27 @@ function pushArm() {
   });
 }
 function pushDisarm() { pushCall('/disarm'); }
+let remindTimer = 0;
+function pushRemindSoon() { clearTimeout(remindTimer); remindTimer = setTimeout(pushRemind, 800); }
 function pushRemind() {
   if (!pushOn()) return;
   const before = Math.max(1, Math.min(180, num(S.remindBefore, 15)));
-  pushCall('/remind', {
+  return pushCall('/remind', {
     on: !!S.remindOn, time: S.remindTime, days: S.remindDays, before,
     tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Warsaw'),
     title: t('n_remind_title', before), body: t('n_remind_text', S.remindTime),
+  }).then((r) => {
+    save('remindNext', r && r.ok ? (r.next || 0) : -1);
+    const el = $('remindNext'); if (el) el.textContent = remindLine();
   });
+}
+function remindLine() {
+  if (!S.remindOn) return '';
+  const n = load('remindNext', null);
+  if (n === -1 || n === null) return '⚠ ' + t('remind_err');
+  if (!n) return '⚠ ' + t('remind_none');
+  const d = new Date(n);
+  return '✓ ' + t('remind_next', t('days_short').split(',')[(d.getDay() + 6) % 7] + ' ' + pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + ' ' + hm(n));
 }
 async function pushEnable() {
   if (!pushUrl()) return alert(t('push_unavailable'));
@@ -704,6 +717,7 @@ function settingsHtml() {
     <p class="lbl mt">${t('s_remind_days')}</p>
     <div class="row chips">${t('days_short').split(',').map((d, i) => `<button class="chip ${String(S.remindDays)[i] === '1' ? 'sel' : ''}" data-day="${i}">${d}</button>`).join('')}</div>
     ${f('s_remind_before', 'remindBefore', 'number')}
+    <p class="b14 mt" id="remindNext">${esc(remindLine())}</p>
     <p class="hint mt">${t('s_remind_hint_web')}</p>`
     : `<button class="btn pri mt" data-act="pushEnable">🔔 ${t('push_enable')}</button>`}
   <p class="hint mt">${t('push_hint')}</p>`}
@@ -840,7 +854,8 @@ document.addEventListener('input', (e) => {
     if (k === 'nick' && !el.value.trim()) return; // the nick can't be erased
     S[k] = typeof DEF[k] === 'number' ? num(el.value, k === 'rate' || k === 'nightBonus' ? 0 : DEF[k]) : el.value.trim();
     saveS();
-  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); if (el.dataset.bkey === 'remindOn') pushRemind(); }
+    if (k === 'remindTime' || k === 'remindBefore') pushRemindSoon();
+  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); if (el.dataset.bkey === 'remindOn') { pushRemind(); render(); } }
 });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { update(); applyWake(); flushPending(); } });
 
@@ -849,7 +864,7 @@ applyTheme();
 render();
 // the alarm keeps ticking; the screen is only redrawn while it is visible (saves battery)
 setInterval(() => { const now = Date.now(); alarm.tick(now); if (!document.hidden) update(); }, 1000);
-loadConfig().then(() => { register(false); pushRefresh(); });
+loadConfig().then(() => { register(false); pushRefresh(); pushRemind(); });
 if (!S.nick) setTimeout(() => { if (askNick()) render(); }, 400);
 // Self-update: if the site has a newer version than this page, reload once (iOS keeps home-screen apps alive for days).
 function checkWebUpdate() {
