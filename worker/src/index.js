@@ -1,5 +1,6 @@
 // LPP Stats push server: one Durable Object per phone keeps an "idle alarm" and sends Web Push when it fires.
 import { newVapidKeys, sendPush } from './webpush.js';
+import { nextReminder } from './remind.js';
 
 const SUBJECT = 'mailto:lpp-stats@users.noreply.github.com';
 const ALLOWED = ['https://prokurennyy.github.io', 'http://127.0.0.1:8000', 'http://localhost:8000'];
@@ -25,10 +26,11 @@ export default {
         const r = await env.PUSH.get(env.PUSH.idFromName('__vapid__')).fetch('https://do/vapid-public');
         return json(req, await r.json());
       }
-      if (req.method === 'POST' && ['/arm', '/disarm', '/test'].includes(path)) {
+      if (req.method === 'POST' && ['/arm', '/disarm', '/test', '/remind'].includes(path)) {
         const body = await req.json();
         if (!/^[\w-]{8,64}$/.test(String(body.device || ''))) return json(req, { ok: false, error: 'device' }, 400);
-        const stub = env.PUSH.get(env.PUSH.idFromName('d:' + body.device));
+        // reminders live in their own object so they never clash with the idle alarm
+        const stub = env.PUSH.get(env.PUSH.idFromName((path === '/remind' ? 'r:' : 'd:') + body.device));
         const r = await stub.fetch('https://do' + path, { method: 'POST', body: JSON.stringify(body) });
         return json(req, await r.json(), r.status);
       }
@@ -69,6 +71,20 @@ export class PushDO {
       return reply({ ok: true });
     }
     if (!b.sub || !b.sub.endpoint || !b.sub.keys) return reply({ ok: false, error: 'sub' }, 400);
+    if (path === '/remind') {
+      await this.ctx.storage.deleteAlarm();
+      if (!b.on) { await this.ctx.storage.delete('rm'); return reply({ ok: true, off: true }); }
+      const rm = {
+        sub: b.sub, tz: String(b.tz || 'Europe/Warsaw'), time: String(b.time || ''), days: String(b.days || ''),
+        before: Math.max(1, Math.min(180, Number(b.before) || 15)),
+        title: String(b.title || ''), body: String(b.body || ''),
+      };
+      const at = nextReminder(Date.now(), rm.tz, rm.time, rm.days, rm.before);
+      if (at < 0) { await this.ctx.storage.delete('rm'); return reply({ ok: true, next: null }); }
+      await this.ctx.storage.put('rm', rm);
+      await this.ctx.storage.setAlarm(at);
+      return reply({ ok: true, next: at });
+    }
     if (path === '/test') {
       const status = await sendPush(b.sub, { title: String(b.title || 'LPP Stats'), body: String(b.body || ''), tag: 'test' }, await this.keys(), SUBJECT);
       return reply({ ok: status < 300, status });
@@ -89,6 +105,14 @@ export class PushDO {
   }
 
   async alarm() {
+    const rm = await this.ctx.storage.get('rm');
+    if (rm) { // weekly "shift starts soon" reminder: send, then schedule the next one
+      const status = await sendPush(rm.sub, { title: rm.title, body: rm.body, tag: 'remind' }, await this.keys(), SUBJECT);
+      if (status === 404 || status === 410) { await this.ctx.storage.delete('rm'); return; }
+      const at = nextReminder(Date.now() + 60000, rm.tz, rm.time, rm.days, rm.before);
+      if (at > 0) await this.ctx.storage.setAlarm(at);
+      return;
+    }
     const st = await this.ctx.storage.get('st');
     if (!st) return;
     const keys = await this.keys();

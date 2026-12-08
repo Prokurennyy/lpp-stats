@@ -32,7 +32,8 @@ function save(k, v) {
 }
 const DEF = { nick: '', team: '', url: '', norm: 22, idle: 5, warn: 60, repeat: true,
   rate: 0, break8: 30, break12: 45, breaksPaid: true, screenOn: true, live: true,
-  theme: 0, sound: true, lastHours: 8, schedule: '06:00, 14:00, 18:00, 22:00', pin: '', autoBackup: true };
+  theme: 0, sound: true, lastHours: 8, schedule: '06:00, 14:00, 18:00, 22:00', pin: '', autoBackup: true,
+  remindOn: false, remindTime: '06:00', remindDays: '1111100', remindBefore: 15 };
 let S = Object.assign({}, DEF, load('settings', {}));
 let SH = load('shift', null);          // running shift or null
 let HIST = load('history', []);
@@ -289,6 +290,15 @@ function pushArm() {
   });
 }
 function pushDisarm() { pushCall('/disarm'); }
+function pushRemind() {
+  if (!pushOn()) return;
+  const before = Math.max(1, Math.min(180, num(S.remindBefore, 15)));
+  pushCall('/remind', {
+    on: !!S.remindOn, time: S.remindTime, days: S.remindDays, before,
+    tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Warsaw'),
+    title: t('n_remind_title', before), body: t('n_remind_text', S.remindTime),
+  });
+}
 async function pushEnable() {
   if (!pushUrl()) return alert(t('push_unavailable'));
   if (isIOS && !standalone) return alert(t('push_ios_install'));
@@ -304,7 +314,7 @@ async function pushEnable() {
     }
     save('pushSub', sub.toJSON());
     await pushCall('/test', { title: t('push_on'), body: t('push_test_body') });
-    pushArm();
+    pushArm(); pushRemind();
     render();
   } catch (e) { alert(t('push_fail', e.message || e)); }
 }
@@ -360,7 +370,7 @@ function renderNav() {
   const icons = ['⏱', '📋', '🏆', '⚙'], names = ['tab_shift', 'tab_history', 'tab_rating', 'tab_settings'];
   $('nav').innerHTML = names.map((n, i) => `<button class="tab ${i === tab ? 'sel' : ''}" data-tab="${i}"><span>${icons[i]}</span>${t(n)}</button>`).join('');
 }
-function show(i) { if (tab === 3 && i !== 3) { register(false); flushPending(); pushArm(); } tab = i; render(); applyWake(); }
+function show(i) { if (tab === 3 && i !== 3) { register(false); flushPending(); pushArm(); pushRemind(); } tab = i; render(); applyWake(); }
 
 function render() {
   renderNav();
@@ -662,7 +672,14 @@ function settingsHtml() {
   ${f('s_norm_per_hour', 'norm', 'number')}${f('s_idle_limit', 'idle', 'number')}${f('s_warn_before', 'warn', 'number')}
   ${tg('s_repeat', 'repeat')}${tg('w_sound', 'sound')}
   ${!pushUrl() ? '' : `<h3>${t('push_title')}</h3>
-  ${pushOn() ? `<p class="b14 tgood mt">${t('push_on')}</p><button class="btn hi mt" data-act="pushTest">🔔 ${t('push_test')}</button>`
+  ${pushOn() ? `<p class="b14 tgood mt">${t('push_on')}</p><button class="btn hi mt" data-act="pushTest">🔔 ${t('push_test')}</button>
+    <h3>${t('s_remind')}</h3>
+    ${tg('s_remind_on', 'remindOn')}
+    ${f('s_remind_time', 'remindTime')}
+    <p class="lbl mt">${t('s_remind_days')}</p>
+    <div class="row chips">${t('days_short').split(',').map((d, i) => `<button class="chip ${String(S.remindDays)[i] === '1' ? 'sel' : ''}" data-day="${i}">${d}</button>`).join('')}</div>
+    ${f('s_remind_before', 'remindBefore', 'number')}
+    <p class="hint mt">${t('s_remind_hint_web')}</p>`
     : `<button class="btn pri mt" data-act="pushEnable">🔔 ${t('push_enable')}</button>`}
   <p class="hint mt">${t('push_hint')}</p>`}
   <button class="btn hi mt" data-act="test">📳 ${t('s_test_alarm')}</button>
@@ -701,7 +718,7 @@ function askNick() {
 
 // ------------------------------------------------------------------ events
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-act],[data-tab],[data-hours],[data-month],[data-period],[data-theme],[data-round]');
+  const b = e.target.closest('[data-act],[data-tab],[data-hours],[data-month],[data-period],[data-theme],[data-round],[data-day]');
   if (!b) return;
   alarm.unlock();
   const d = b.dataset;
@@ -711,6 +728,7 @@ document.addEventListener('click', (e) => {
   if (d.period) { ratingPeriod = d.period; return render(); }
   if (d.theme) { S.theme = +d.theme; saveS(); applyTheme(); return render(); }
   if (d.round) { S.round = +d.round; saveS(); return render(); }
+  if (d.day) { const a = String(S.remindDays).padEnd(7, '0').split(''); a[+d.day] = a[+d.day] === '1' ? '0' : '1'; S.remindDays = a.join(''); saveS(); pushRemind(); return render(); }
   switch (d.act) {
     case 'start':
       if (!S.nick && !askNick()) return;
@@ -796,7 +814,7 @@ document.addEventListener('input', (e) => {
     if (k === 'nick' && !el.value.trim()) return; // the nick can't be erased
     S[k] = typeof DEF[k] === 'number' ? num(el.value, k === 'rate' || k === 'nightBonus' ? 0 : DEF[k]) : el.value.trim();
     saveS();
-  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); }
+  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); if (el.dataset.bkey === 'remindOn') pushRemind(); }
 });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { update(); applyWake(); flushPending(); } });
 
