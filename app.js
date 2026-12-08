@@ -851,4 +851,16 @@ render();
 setInterval(() => { const now = Date.now(); alarm.tick(now); if (!document.hidden) update(); }, 1000);
 loadConfig().then(() => { register(false); pushRefresh(); });
 if (!S.nick) setTimeout(() => { if (askNick()) render(); }, 400);
+// Self-update: if the site has a newer version than this page, reload once (iOS keeps home-screen apps alive for days).
+function checkWebUpdate() {
+  fetch('release/version.json?t=' + Date.now(), { cache: 'no-store' }).then((r) => r.json()).then((j) => {
+    const v = j && j.versionName;
+    if (!v || v === CFG.version || sessionStorage.getItem('lpp_reloaded') === v) return;
+    sessionStorage.setItem('lpp_reloaded', v);
+    navigator.serviceWorker && navigator.serviceWorker.getRegistration().then((r) => r && r.update()).catch(() => {});
+    setTimeout(() => location.reload(), 600);
+  }).catch(() => {});
+}
+checkWebUpdate();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkWebUpdate(); });
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || /^(127\.0\.0\.1|localhost)$/.test(location.hostname))) navigator.serviceWorker.register('sw.js').catch(() => {});
