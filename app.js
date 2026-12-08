@@ -366,6 +366,7 @@ function render() {
   renderNav();
   $('clicker').hidden = !(tab === 0 && SH);
   const m = main();
+  barsKey = ''; weekKey = '';
   if (tab === 0) m.innerHTML = SH ? activeHtml() : idleHtml();
   else if (tab === 1) m.innerHTML = historyHtml();
   else if (tab === 2) { m.innerHTML = ratingHtml(); loadRating(); }
@@ -458,8 +459,8 @@ function update() {
   const leftH = Math.max(0, (planned * HOUR - breakMsAll - w) / HOUR);
   $('vPace').textContent = t('pace', workH > 0.08 ? fnum(picks / workH) : '—', leftH > 0.05 ? fnum(Math.max(0, target - picks) / leftH) : '—');
   $('vPct').textContent = t('plan_pct', target ? Math.floor(100 * picks / target) : 0) + (norm > 0 ? ' · ' + t('norm_pct', Math.round(100 * picks / norm)) : '');
-  const wk = weekLine(now);
-  $('vWeek').textContent = wk ? t('week_title') + ': ' + wk : '';
+  const wkKey = picks + '|' + Math.floor(now / MIN);
+  if (wkKey !== weekKey) { weekKey = wkKey; const wk = weekLine(now); $('vWeek').textContent = wk ? t('week_title') + ': ' + wk : ''; }
   const elapsed = Math.max(0, now - startR);
   $('vTime').textContent = t('time_progress', hm(startR), hm(startR + planned * HOUR), dur(elapsed));
   $('bTime').style.width = Math.min(100, 100 * elapsed / (planned * HOUR)) + '%';
@@ -494,7 +495,7 @@ function update() {
   }
 }
 
-let barsKey = '';
+let barsKey = '', weekKey = '';
 function renderBars(now, perH) {
   const el = $('hbars');
   let slots = Math.max(1, SH.plannedH);
@@ -802,7 +803,8 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 // ------------------------------------------------------------------ boot
 applyTheme();
 render();
-setInterval(() => { const now = Date.now(); alarm.tick(now); update(); }, 1000);
+// the alarm keeps ticking; the screen is only redrawn while it is visible (saves battery)
+setInterval(() => { const now = Date.now(); alarm.tick(now); if (!document.hidden) update(); }, 1000);
 loadConfig().then(() => { register(false); pushRefresh(); });
 if (!S.nick) setTimeout(() => { if (askNick()) render(); }, 400);
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || /^(127\.0\.0\.1|localhost)$/.test(location.hostname))) navigator.serviceWorker.register('sw.js').catch(() => {});
