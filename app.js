@@ -85,7 +85,9 @@ function bestHour(startR, picks) {
 }
 // breaks are part of the shift: 8 h → break8 min, 12 h → break12 min (same as Calc.java)
 const breakMin = (h) => Math.max(0, num(h >= 12 ? S.break12 : S.break8, h >= 12 ? 45 : 30));
-const shiftTarget = (h) => normFor(Math.max(0, h * HOUR - breakMin(h) * MIN), num(S.norm, 22));
+const procMs = (sh, now) => (sh.procTotal || 0) + (sh.procAt ? Math.max(0, now - Math.max(sh.procAt, sh.startR)) : 0);
+const shiftTarget = (h, proc) => normFor(Math.max(0, h * HOUR - breakMin(h) * MIN - (proc || 0)), num(S.norm, 22));
+const idleStopped = (sh) => !!(sh.pausedAt || sh.procAt);
 const pausedMs = (sh, now) => sh.pausedTotal + (sh.pausedAt ? Math.max(0, now - sh.pausedAt) : 0);
 function workMs(now, sh) {
   if (now <= sh.startR) return 0;
@@ -93,7 +95,7 @@ function workMs(now, sh) {
   const paused = sh.pausedTotal + (sh.pausedAt ? Math.max(0, now - Math.max(sh.pausedAt, sh.startR)) : 0);
   const used = Math.min(paused, allow), unused = allow - used;
   const forced = Math.max(0, unused - Math.max(0, sh.startR + sh.plannedH * HOUR - now));
-  return Math.max(0, elapsed - used - forced);
+  return Math.max(0, elapsed - used - forced - procMs(sh, now));
 }
 const paidHours = (s, e, br) => Math.max(0, (e - s) / HOUR - br / 60);
 const pay = (paid) => paid * num(S.rate, 0);
@@ -125,7 +127,8 @@ function closeGap(now) {
 }
 function plus() {
   const now = Date.now();
-  if (SH.pausedAt) { SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; } else closeGap(now);
+  if (SH.procAt) { SH.procTotal = procMs(SH, now); SH.procAt = 0; } // a pick = back on picking
+  else if (SH.pausedAt) { SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; } else closeGap(now);
   SH.picks.push(now); SH.idleBase = now; saveSh(); alarm.reset(); pushArm();
 }
 function minus() {
@@ -134,6 +137,17 @@ function minus() {
   saveSh();
 }
 function setPicks(n) { SH.adjust = Math.max(0, n) - SH.picks.length; saveSh(); }
+function startProc() {
+  const now = Date.now();
+  if (SH.procAt) return;
+  if (SH.pausedAt) resume();
+  closeGap(now); SH.procAt = now; saveSh(); pushDisarm();
+}
+function endProc() {
+  const now = Date.now();
+  if (!SH.procAt) return;
+  SH.procTotal = procMs(SH, now); SH.procAt = 0; SH.idleBase = now; saveSh(); alarm.reset(); pushArm();
+}
 function pause() { const now = Date.now(); closeGap(now); SH.pausedAt = now; saveSh(); pushDisarm(); }
 function resume() { const now = Date.now(); if (!SH.pausedAt) return; SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; SH.idleBase = now; saveSh(); alarm.reset(); pushArm(); }
 function snapshot(endRaw, finished) {
@@ -145,10 +159,11 @@ function snapshot(endRaw, finished) {
   return { id: SH.id, startRaw: SH.startRaw, startR, endRaw, endR, plannedH: SH.plannedH, picks: picksCount(SH),
     workMin: Math.floor(w / MIN), norm: normFor(w, num(S.norm, 22)), normPerHour: num(S.norm, 22), paidH: paid,
     nightH: night, pay: pay(paid), overCount: SH.overCount, overMin: Math.floor(SH.overMs / MIN),
-    kind: shiftKind(startR), bestHour: bestHour(startR, SH.picks), finished };
+    kind: shiftKind(startR), bestHour: bestHour(startR, SH.picks), procMin: Math.floor(procMs(SH, endRaw) / MIN), finished };
 }
 function endShift() {
   if (SH.pausedAt) resume();
+  if (SH.procAt) endProc();
   pushDisarm();
   const rec = snapshot(Date.now(), true);
   HIST.push(rec); saveH();
@@ -251,7 +266,7 @@ const alarm = {
     } catch (e) { /* ignore */ }
   },
   tick(now) {
-    if (!SH || SH.pausedAt) return;
+    if (!SH || idleStopped(SH)) return;
     const left = deadline(SH) - now, warn = num(S.warn, 60) * 1000;
     if (warn > 0 && left > 0 && left <= warn && this.warnedFor !== SH.idleBase) {
       this.warnedFor = SH.idleBase;
@@ -282,7 +297,7 @@ async function pushCall(path, extra) {
   catch (e) { return null; }
 }
 function pushArm() {
-  if (!SH || SH.pausedAt || !pushOn()) return;
+  if (!SH || idleStopped(SH) || !pushOn()) return;
   const over = deadline(SH), warn = num(S.warn, 60) * 1000;
   pushCall('/arm', {
     overAt: over, warnAt: warn > 0 ? over - warn : 0, repeat: !!S.repeat,
@@ -427,6 +442,7 @@ function activeHtml() {
     <div class="row"><div class="grow"><p class="lbl" id="vIdleT"></p><p class="idle" id="vIdle">05:00</p></div><button class="btn tonal" id="bPause" data-act="pause"></button></div>
     <div class="bar mt"><i id="bIdle"></i></div>
     <p class="hint mt" id="vIdleSub"></p>
+    <button class="btn hi mt" id="bProc" data-act="proc"></button>
   </div>
   <div class="card mt">
     <p class="lbl">${t('shift_progress')}</p><p class="b16" id="vTime"></p>
@@ -453,7 +469,8 @@ function update() {
   if (!$('vPicks')) return;
   const perH = num(S.norm, 22), planned = SH.plannedH, startR = SH.startR;
   const picks = picksCount(SH), w = workMs(now, SH), norm = normFor(w, perH);
-  const target = shiftTarget(planned), breakMsAll = breakMin(planned) * MIN;
+  const pm = procMs(SH, now), onProc = !!SH.procAt;
+  const target = shiftTarget(planned, pm), breakMsAll = breakMin(planned) * MIN;
   const diff = picks - norm, paused = !!SH.pausedAt;
   $('hChip').textContent = kinds()[shiftKind(startR)] + ' · ' + t('hours_fmt', planned) + ' ✎';
   $('vPicks').textContent = picks;
@@ -466,7 +483,7 @@ function update() {
   $('vNorm').textContent = now < startR ? t('starts_at', hm(startR))
     : t('norm_now', norm) + ' · ' + (diff > 0 ? t('ahead', diff) : diff < 0 ? t('behind', -diff) : t('on_track'));
   const workH = w / HOUR;
-  const leftH = Math.max(0, (planned * HOUR - breakMsAll - w) / HOUR);
+  const leftH = Math.max(0, (planned * HOUR - breakMsAll - pm - w) / HOUR);
   $('vPace').textContent = t('pace', workH > 0.08 ? fnum(picks / workH) : '—', leftH > 0.05 ? fnum(Math.max(0, target - picks) / leftH) : '—');
   $('vPct').textContent = t('plan_pct', target ? Math.floor(100 * picks / target) : 0) + (norm > 0 ? ' · ' + t('norm_pct', Math.round(100 * picks / norm)) : '');
   const wkKey = picks + '|' + Math.floor(now / MIN);
@@ -478,7 +495,11 @@ function update() {
 
   const limit = Math.max(1, num(S.idle, 5)) * MIN, left = deadline(SH) - now, card = $('cIdle'), bI = $('bIdle');
   let cls = '';
-  if (paused) {
+  $('bProc').textContent = onProc ? '↩ ' + t('proc_back') : '🔄 ' + t('proc_btn');
+  $('bPause').style.display = onProc ? 'none' : '';
+  if (onProc) {
+    cls = 'ter'; $('vIdleT').textContent = t('on_proc'); $('vIdle').textContent = dur(now - SH.procAt); bI.style.width = '0%';
+  } else if (paused) {
     cls = 'sec'; $('vIdleT').textContent = t('on_pause_short'); $('vIdle').textContent = mmss(now - SH.pausedAt);
     bI.style.width = '0%'; $('bPause').textContent = '▶ ' + t('resume'); $('bPause').className = 'btn pri';
   } else {
@@ -493,8 +514,10 @@ function update() {
   card.className = 'card mt ' + cls;
   const usedB = pausedMs(SH, now);
   const brk = usedB <= breakMsAll ? t('break_left', mmss(breakMsAll - usedB), breakMin(planned)) : t('break_over', breakMin(planned));
-  $('vIdleSub').textContent = paused ? brk : t('idle_count', SH.overCount, dur(SH.overMs), num(S.idle, 5)) + ' · ' + brk;
-  document.title = (paused ? '☕ ' : left < 0 ? '⚠ +' + mmss(-left) : mmss(left + 999)) + ' · ' + picks + ' · LPP Stats';
+  const procLine = pm >= MIN ? ' · ' + t('proc_total', dur(pm)) : '';
+  $('vIdleSub').textContent = onProc ? t('proc_sub') + procLine
+    : (paused ? brk : t('idle_count', SH.overCount, dur(SH.overMs), num(S.idle, 5)) + ' · ' + brk) + procLine;
+  document.title = (onProc ? '🔄 ' : paused ? '☕ ' : left < 0 ? '⚠ +' + mmss(-left) : mmss(left + 999)) + ' · ' + picks + ' · LPP Stats';
 
   if (num(S.rate, 0) <= 0) { $('vMoney').textContent = t('money_title'); $('vMoney2').textContent = t('set_rate_hint'); }
   else {
@@ -582,6 +605,7 @@ function histCard(o) {
   const p = pct(o), workH = o.workMin / 60;
   let l3 = t('hist_line', o.picks, o.norm, workH > 0 ? fnum(o.picks / workH) : '—');
   if (o.overCount > 0) l3 += ' · ' + t('hist_over', o.overCount);
+  if (o.procMin > 0) l3 += ' · ' + t('hist_proc', dur(o.procMin * MIN));
   return `<div class="card mt" data-del="${esc(o.id)}">
     <div class="row"><b class="grow b16">${esc(day)} · ${kinds()[Math.max(0, Math.min(2, o.kind))]}</b><span class="diff ${p >= 100 ? 'good' : 'bad'}">${p}%</span><button class="trash" data-act="delShift" data-id="${esc(o.id)}" aria-label="${t('delete')}">🗑</button></div>
     <p class="m14 var">${hm(o.startR)}–${hm(o.endR)} · ${t('paid_h', fnum(o.paidH))}</p>
@@ -749,6 +773,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'pause': SH.pausedAt ? resume() : pause(); update(); break;
+    case 'proc': SH.procAt ? endProc() : startProc(); update(); break;
     case 'end': {
       const r = snapshot(Date.now(), true);
       let msg = t('end_confirm_title') + '\n\n' + t('end_confirm_msg', hm(r.endR), fnum(r.paidH), r.picks, pct(r));
