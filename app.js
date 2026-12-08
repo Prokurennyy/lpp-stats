@@ -519,7 +519,7 @@ async function loadRating() {
       const p = Math.round(r.pct), zero = !r.picks && !r.hours;
       const rank = zero ? '·' : i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : String(i + 1);
       return `<div class="card mt rrow ${me ? 'pc' : ''}"><span class="rank ${i < 3 && !zero ? 'medal' : ''}">${rank}</span>
-        <div class="grow"><b class="b17">${esc(r.nick)}${r.live ? ' •' : ''}</b><p class="m13 var">${t('rating_row', r.picks, fnum(r.hours), r.shifts)}</p></div>
+        <div class="grow"><b class="b17">${esc(r.nick)}${r.live ? ' •' : ''}${r.tag === 'tester' ? ` <span class="tag">${t('tester')}</span>` : ''}</b><p class="m13 var">${t('rating_row', r.picks, fnum(r.hours), r.shifts)}</p></div>
         <div class="right"><b class="b20">${zero ? '—' : fnum(r.rate) + '/' + t('h_short')}</b><p class="b13 ${zero ? 'var' : p >= 100 ? 'tgood' : 'tbad'}">${zero ? t('no_shifts') : p + '%'}</p></div></div>`;
     }).join('');
   } catch (e) {

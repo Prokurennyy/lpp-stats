@@ -1,6 +1,7 @@
-/* LPP Stats — логика сервера. Загружается загрузчиком из Apps Script; KEY передаётся им. */
+/* LPP Stats server (loaded by the Apps Script loader) */
 var SHEET = 'Смены';
 var USERS = 'Пользователи';
+var TESTERS = ['prokurennyy'];
 var UHEAD = ['device', 'Ник', 'Команда', 'Платформа', 'Версия', 'Первый вход', 'Последний вход'];
 var HEAD = ['id', 'Команда', 'Ник', 'Дата', 'Начало', 'Конец', 'Часы', 'Пики', 'Норма', '% нормы', 'Темп/ч', 'Смена', 'Идёт', 'Обновлено', 'start_ms'];
 
@@ -8,14 +9,13 @@ function book_() {
   var props = PropertiesService.getScriptProperties();
   var id = props.getProperty('SHEET_ID');
   if (id) {
-    try { return SpreadsheetApp.openById(id); } catch (e) { /* удалена — создадим заново */ }
+    try { return SpreadsheetApp.openById(id); } catch (e) {  }
   }
   var ss = SpreadsheetApp.create('LPP Stats — рейтинг');
   props.setProperty('SHEET_ID', ss.getId());
   return ss;
 }
 
-/** Запусти один раз вручную: создаст таблицу и покажет ссылку на неё. */
 function setup() {
   var ss = book_();
   sheet_();
@@ -50,7 +50,6 @@ function users_() {
   return sh;
 }
 
-/** Ник появляется в рейтинге сразу после ввода, с нулём. Одна строка на устройство. */
 function register_(d) {
   var nick = clean_(d.nick, 24).trim();
   var device = String(d.device || '').substring(0, 40);
@@ -74,7 +73,6 @@ function register_(d) {
   return json_({ ok: true });
 }
 
-/** Удаляет смену по её id (id — случайный UUID, известный только телефону, где была смена). */
 function delete_(d) {
   var id = String(d.id || '').substring(0, 40);
   if (!id) return json_({ ok: false, error: 'id required' });
@@ -90,6 +88,24 @@ function delete_(d) {
   return json_({ ok: true });
 }
 
+function migrate_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('mig_purge_prokurennyy_v1')) return;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    if (props.getProperty('mig_purge_prokurennyy_v1')) return;
+    var sh = sheet_();
+    var v = sh.getDataRange().getValues();
+    for (var i = v.length - 1; i >= 1; i--) {
+      if (String(v[i][2]).toLowerCase() === 'prokurennyy') sh.deleteRow(i + 1);
+    }
+    props.setProperty('mig_purge_prokurennyy_v1', new Date().toISOString());
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -102,6 +118,7 @@ function doPost(e) {
   try {
     var d = JSON.parse(e.postData.contents);
     if (d.key !== KEY) return json_({ ok: false, error: 'bad key' });
+    migrate_();
     if (d.action === 'register') return register_(d);
     if (d.action === 'delete') return delete_(d);
     if (d.action !== 'submit') return json_({ ok: false, error: 'unknown action' });
@@ -146,17 +163,18 @@ function doGet(e) {
     var p = (e && e.parameter) || {};
     if (p.action !== 'top') return json_({ ok: true, app: 'LPP Stats' });
     if (p.key !== KEY) return json_({ ok: false, error: 'bad key' });
+    migrate_();
     var team = String(p.team || '');
     var now = new Date();
     var from;
     if (p.period === 'week') {
       var w = new Date(now); w.setHours(0, 0, 0, 0);
-      w.setDate(w.getDate() - ((w.getDay() + 6) % 7)); // понедельник
+      w.setDate(w.getDate() - ((w.getDay() + 6) % 7));
       from = w.getTime();
     } else if (p.period === 'month') {
       from = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     } else {
-      from = now.getTime() - 20 * 3600 * 1000; // «сегодня» = смены за последние 20 ч (ночные тоже)
+      from = now.getTime() - 20 * 3600 * 1000;
     }
     var data = sheet_().getDataRange().getValues();
     var agg = {}, known = {};
@@ -174,7 +192,6 @@ function doGet(e) {
       a.shifts += 1;
       if (r[12]) a.live = true;
     }
-    // все, кто ввёл ник (лист «Пользователи»), — в рейтинге с нулём
     var ud = users_().getDataRange().getValues();
     for (var u = 1; u < ud.length; u++) {
       if (String(ud[u][2]) !== team) continue;
@@ -190,9 +207,9 @@ function doGet(e) {
       x.rate = x.hours > 0 ? Math.round(10 * x.picks / x.hours) / 10 : 0;
       x.pct = x.norm > 0 ? Math.round(100 * x.picks / x.norm) : 0;
       x.hours = Math.round(x.hours * 10) / 10;
+      if (TESTERS.indexOf(x.nick.toLowerCase()) >= 0) x.tag = 'tester';
       rows.push(x);
     }
-    // меньше часа работы — в конец списка, чтобы 5 минут не давали «рекорд»
     rows.sort(function (a, b) {
       return (b.hours >= 1) - (a.hours >= 1) || b.rate - a.rate || b.picks - a.picks || a.nick.localeCompare(b.nick);
     });
