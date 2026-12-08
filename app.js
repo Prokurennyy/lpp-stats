@@ -443,10 +443,11 @@ function weekLine(now) {
   const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
   const from = d.getTime();
   let done = 0, ok = 0, picks = 0, norm = 0, live = false;
-  HIST.forEach((o) => { if (o.startR >= from) { done++; picks += o.picks; norm += o.norm; if (o.norm > 0 && o.picks >= o.norm) ok++; } });
+  HIST.forEach((o) => { if (o.startR >= from && o.workMin >= 15) { done++; picks += o.picks; norm += o.norm; if (o.norm > 0 && o.picks >= o.norm) ok++; } });
   if (SH && SH.startR >= from) { live = true; picks += picksCount(SH); norm += normFor(workMs(now, SH), num(S.norm, 22)); }
   if (!done && !live) return null;
-  return t('week_line', norm > 0 ? Math.round(100 * picks / norm) + '%' : '—', picks, norm, ok, done);
+  if (norm <= 0) return t('week_line_short', picks, done);
+  return t('week_line', Math.round(100 * picks / norm) + '%', picks, norm, ok, done);
 }
 
 function histCard(o) {
