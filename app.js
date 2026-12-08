@@ -30,8 +30,8 @@ function save(k, v) {
   mem[k] = v;
   try { localStorage.setItem('lpp_' + k, JSON.stringify(v)); } catch (e) { /* private mode */ }
 }
-const DEF = { nick: '', team: '', url: '', norm: 22, idle: 5, warn: 60, repeat: true, breakNoNorm: true, round: 0,
-  rate: 0, nightBonus: 0, nightFrom: 22, nightTo: 6, netto: 72, unpaidBreak: 0, screenOn: true, live: true,
+const DEF = { nick: '', team: '', url: '', norm: 22, idle: 5, warn: 60, repeat: true,
+  rate: 0, break8: 30, break12: 45, breaksPaid: true, screenOn: true, live: true,
   theme: 0, sound: true, lastHours: 8 };
 let S = Object.assign({}, DEF, load('settings', {}));
 let SH = load('shift', null);          // running shift or null
@@ -62,17 +62,21 @@ function nightHours(from, to, nf, nt) {
   }
   return total / HOUR;
 }
-function workMs(now, sh) {
-  let w = now - sh.startR;
-  if (S.breakNoNorm) {
-    w -= sh.pausedTotal;
-    if (sh.pausedAt) w -= Math.max(0, now - Math.max(sh.pausedAt, sh.startR));
-  }
-  return Math.max(0, w);
-}
 const normFor = (w, perH) => Math.floor(perH * w / HOUR + 1e-9);
+// breaks are part of the shift: 8 h → break8 min, 12 h → break12 min (same as Calc.java)
+const breakMin = (h) => Math.max(0, num(h >= 12 ? S.break12 : S.break8, h >= 12 ? 45 : 30));
+const shiftTarget = (h) => normFor(Math.max(0, h * HOUR - breakMin(h) * MIN), num(S.norm, 22));
+const pausedMs = (sh, now) => sh.pausedTotal + (sh.pausedAt ? Math.max(0, now - sh.pausedAt) : 0);
+function workMs(now, sh) {
+  if (now <= sh.startR) return 0;
+  const allow = breakMin(sh.plannedH) * MIN, elapsed = now - sh.startR;
+  const paused = sh.pausedTotal + (sh.pausedAt ? Math.max(0, now - Math.max(sh.pausedAt, sh.startR)) : 0);
+  const used = Math.min(paused, allow), unused = allow - used;
+  const forced = Math.max(0, unused - Math.max(0, sh.startR + sh.plannedH * HOUR - now));
+  return Math.max(0, elapsed - used - forced);
+}
 const paidHours = (s, e, br) => Math.max(0, (e - s) / HOUR - br / 60);
-const pay = (paid, night) => paid * num(S.rate, 0) + night * num(S.nightBonus, 0);
+const pay = (paid) => paid * num(S.rate, 0);
 function shiftKind(ms) { const h = new Date(ms).getHours(); return h >= 4 && h < 10 ? 0 : h >= 10 && h < 17 ? 1 : 2; }
 const pad = (n) => String(n).padStart(2, '0');
 const hm = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
@@ -88,7 +92,7 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' +
 // ------------------------------------------------------------------ shift actions (port of Store.java)
 function startShift(hours) {
   const now = Date.now();
-  const startR = roundHour(now, S.round);
+  const startR = now; // exact time: being late costs paid minutes
   SH = { id: uuid(), startRaw: now, startR, plannedH: hours, picks: [], adjust: 0, pausedAt: 0, pausedTotal: 0,
     idleBase: (startR > now && startR - now <= 15 * MIN) ? startR : now, overCount: 0, overMs: 0, lastSync: 0 };
   S.lastHours = hours; saveS(); saveSh();
@@ -113,13 +117,13 @@ function pause() { const now = Date.now(); closeGap(now); SH.pausedAt = now; sav
 function resume() { const now = Date.now(); if (!SH.pausedAt) return; SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; SH.idleBase = now; saveSh(); alarm.reset(); }
 function snapshot(endRaw, finished) {
   const startR = SH.startR;
-  const endR = finished ? Math.max(startR, roundHour(endRaw, S.round)) : endRaw;
+  const endR = Math.max(startR, endRaw);
   const w = workMs(endRaw, SH);
-  const paid = paidHours(startR, Math.max(startR, endR), num(S.unpaidBreak, 0));
-  const night = nightHours(startR, Math.max(startR, endR), num(S.nightFrom, 22), num(S.nightTo, 6));
+  const paid = paidHours(startR, endR, S.breaksPaid ? 0 : breakMin(SH.plannedH));
+  const night = 0;
   return { id: SH.id, startRaw: SH.startRaw, startR, endRaw, endR, plannedH: SH.plannedH, picks: picksCount(SH),
     workMin: Math.floor(w / MIN), norm: normFor(w, num(S.norm, 22)), normPerHour: num(S.norm, 22), paidH: paid,
-    nightH: night, pay: pay(paid, night), overCount: SH.overCount, overMin: Math.floor(SH.overMs / MIN),
+    nightH: night, pay: pay(paid), overCount: SH.overCount, overMin: Math.floor(SH.overMs / MIN),
     kind: shiftKind(startR), finished };
 }
 function endShift() {
@@ -271,7 +275,7 @@ function applyTheme() {
 }
 
 // ------------------------------------------------------------------ UI
-let tab = 0, selHours = S.lastHours || 8, monthOffset = 0, ratingPeriod = 'day', lastPlus = 0;
+let tab = 0, selHours = S.lastHours >= 12 ? 12 : 8, monthOffset = 0, ratingPeriod = 'day', lastPlus = 0;
 const main = () => $('main');
 const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
@@ -304,7 +308,7 @@ function installCard() {
 }
 
 function idleHtml() {
-  const opts = [8, 10, 12], custom = !opts.includes(selHours);
+  const opts = [8, 12];
   const date = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   const last = HIST.length ? histCard(HIST[HIST.length - 1]) : '';
   return `<header><h1>${esc(t('hello', S.nick || '👋'))}</h1><p class="sub">${esc(date)}</p></header>
@@ -314,13 +318,13 @@ function idleHtml() {
     <p class="lbl mt">${t('shift_length')}</p>
     <div class="row chips">
       ${opts.map((o) => `<button class="chip ${o === selHours ? 'sel' : ''}" data-hours="${o}">${t('hours_fmt', o)}</button>`).join('')}
-      <button class="chip ${custom ? 'sel' : ''}" data-act="customHours">${custom ? t('hours_fmt', selHours) : t('other')}</button>
     </div>
     <button class="btn pri big mt2" data-act="start">▶ ${t('start_shift')}</button>
     <p class="hint center mt" id="startHint"></p>
   </div>
   <div class="card sec mt"><b>${t('how_title')}</b><p>${t('how_text', fnum(num(S.norm, 22)), num(S.idle, 5))}</p>
     ${isIOS ? `<p class="mt"><b>⚠ ${t('w_ios_warn')}</b></p>` : `<p class="hint mt">${t('w_keys')}</p>`}</div>
+  ${weekLine(Date.now()) ? `<div class="card pc mt"><p class="lbl">${t('week_title')}</p><p class="b16">${weekLine(Date.now())}</p></div>` : ''}
   ${last ? `<p class="lbl mt2">${t('last_shift')}</p>${last}` : ''}`;
 }
 
@@ -331,6 +335,7 @@ function activeHtml() {
     <div class="row bottom"><span class="huge" id="vPicks" data-act="editPicks">0</span><span class="grow tgt" id="vTarget"></span><span class="diff" id="vDiff"></span></div>
     <div class="bar mt"><i id="bPicks"></i><b id="bMark"></b></div>
     <p class="b15 mt" id="vNorm"></p><p class="m14" id="vPace"></p>
+    <p class="b15 mt" id="vPct"></p><p class="m13 mt" id="vWeek"></p>
   </div>
   <div class="card mt" id="cIdle">
     <div class="row"><div class="grow"><p class="lbl" id="vIdleT"></p><p class="idle" id="vIdle">05:00</p></div><button class="btn tonal" id="bPause" data-act="pause"></button></div>
@@ -353,13 +358,13 @@ function update() {
   if (tab !== 0) return;
   if (!SH) {
     const h = $('startHint');
-    if (h) { const r = roundHour(now, S.round); h.textContent = t('start_round_hint', hm(r), hm(r + selHours * HOUR)); }
+    if (h) h.textContent = t('start_round_hint', hm(now), hm(now + selHours * HOUR));
     return;
   }
   if (!$('vPicks')) return;
   const perH = num(S.norm, 22), planned = SH.plannedH, startR = SH.startR;
   const picks = picksCount(SH), w = workMs(now, SH), norm = normFor(w, perH);
-  const target = Math.round(perH * Math.max(0, planned - num(S.unpaidBreak, 0) / 60));
+  const target = shiftTarget(planned), breakMsAll = breakMin(planned) * MIN;
   const diff = picks - norm, paused = !!SH.pausedAt;
   $('hChip').textContent = kinds()[shiftKind(startR)] + ' · ' + t('hours_fmt', planned) + ' ✎';
   $('vPicks').textContent = picks;
@@ -372,9 +377,11 @@ function update() {
   $('vNorm').textContent = now < startR ? t('starts_at', hm(startR))
     : t('norm_now', norm) + ' · ' + (diff > 0 ? t('ahead', diff) : diff < 0 ? t('behind', -diff) : t('on_track'));
   const workH = w / HOUR;
-  const endPlan = startR + planned * HOUR + (S.breakNoNorm ? SH.pausedTotal + (paused ? now - SH.pausedAt : 0) : 0);
-  const leftH = Math.max(0, (endPlan - Math.max(now, startR)) / HOUR);
+  const leftH = Math.max(0, (planned * HOUR - breakMsAll - w) / HOUR);
   $('vPace').textContent = t('pace', workH > 0.08 ? fnum(picks / workH) : '—', leftH > 0.05 ? fnum(Math.max(0, target - picks) / leftH) : '—');
+  $('vPct').textContent = t('plan_pct', target ? Math.floor(100 * picks / target) : 0) + (norm > 0 ? ' · ' + t('norm_pct', Math.round(100 * picks / norm)) : '');
+  const wk = weekLine(now);
+  $('vWeek').textContent = wk ? t('week_title') + ': ' + wk : '';
   const elapsed = Math.max(0, now - startR);
   $('vTime').textContent = t('time_progress', hm(startR), hm(startR + planned * HOUR), dur(elapsed));
   $('bTime').style.width = Math.min(100, 100 * elapsed / (planned * HOUR)) + '%';
@@ -395,17 +402,17 @@ function update() {
     }
   }
   card.className = 'card mt ' + cls;
-  $('vIdleSub').textContent = t('idle_count', SH.overCount, dur(SH.overMs), num(S.idle, 5));
+  const usedB = pausedMs(SH, now);
+  const brk = usedB <= breakMsAll ? t('break_left', mmss(breakMsAll - usedB), breakMin(planned)) : t('break_over', breakMin(planned));
+  $('vIdleSub').textContent = paused ? brk : t('idle_count', SH.overCount, dur(SH.overMs), num(S.idle, 5)) + ' · ' + brk;
   document.title = (paused ? '☕ ' : left < 0 ? '⚠ +' + mmss(-left) : mmss(left + 999)) + ' · ' + picks + ' · LPP Stats';
 
   if (num(S.rate, 0) <= 0) { $('vMoney').textContent = t('money_title'); $('vMoney2').textContent = t('set_rate_hint'); }
   else {
-    const endNow = Math.max(startR, now);
-    const payNow = pay(paidHours(startR, endNow, 0), nightHours(startR, endNow, num(S.nightFrom, 22), num(S.nightTo, 6)));
-    const endP = startR + planned * HOUR;
-    const payP = pay(paidHours(startR, endP, num(S.unpaidBreak, 0)), nightHours(startR, endP, num(S.nightFrom, 22), num(S.nightTo, 6)));
-    $('vMoney').textContent = t('earned_now', money(payNow));
-    $('vMoney2').textContent = t('earned_plan', money(payP), money(payP * num(S.netto, 72) / 100));
+    const hNow = Math.max(0, (Math.max(startR, now) - startR - (S.breaksPaid ? 0 : Math.min(pausedMs(SH, now), breakMsAll))) / HOUR);
+    const payP = pay(paidHours(startR, startR + planned * HOUR, S.breaksPaid ? 0 : breakMin(planned)));
+    $('vMoney').textContent = t('earned_now', money(pay(hNow)));
+    $('vMoney2').textContent = t('earned_plan', money(payP), fnum(hNow), money(num(S.rate, 0)));
   }
 }
 
@@ -432,6 +439,16 @@ function renderBars(now, perH) {
   el.innerHTML = html + `<div class="normline" style="bottom:calc(18px + (100% - 18px) * ${perH / max})"></div>`;
 }
 
+function weekLine(now) {
+  const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  const from = d.getTime();
+  let done = 0, ok = 0, picks = 0, norm = 0, live = false;
+  HIST.forEach((o) => { if (o.startR >= from) { done++; picks += o.picks; norm += o.norm; if (o.norm > 0 && o.picks >= o.norm) ok++; } });
+  if (SH && SH.startR >= from) { live = true; picks += picksCount(SH); norm += normFor(workMs(now, SH), num(S.norm, 22)); }
+  if (!done && !live) return null;
+  return t('week_line', norm > 0 ? Math.round(100 * picks / norm) + '%' : '—', picks, norm, ok, done);
+}
+
 function histCard(o) {
   const day = new Date(o.startR).toLocaleDateString(undefined, { weekday: 'short', day: '2-digit', month: '2-digit' });
   const p = pct(o), workH = o.workMin / 60;
@@ -441,7 +458,7 @@ function histCard(o) {
     <div class="row"><b class="grow b16">${esc(day)} · ${kinds()[Math.max(0, Math.min(2, o.kind))]}</b><span class="diff ${p >= 100 ? 'good' : 'bad'}">${p}%</span></div>
     <p class="m14 var">${hm(o.startR)}–${hm(o.endR)} · ${t('paid_h', fnum(o.paidH))}</p>
     <p class="m14">${l3}</p>
-    ${o.pay > 0 ? `<p class="b14 acc">${money(o.pay)} ${t('brutto')}</p>` : ''}</div>`;
+    ${o.pay > 0 ? `<p class="b14 acc">${money(o.pay)}</p>` : ''}</div>`;
 }
 
 function historyHtml() {
@@ -457,7 +474,7 @@ function historyHtml() {
   <div class="card pc mt">
     ${g(['sum_shifts', 'sum_hours', 'sum_picks'], [list.length, fnum(hours), picks])}
     ${g(['sum_avg', 'sum_pct', 'sum_over'], [workH > 0 ? fnum(picks / workH) : '—', norm > 0 ? Math.round(100 * picks / norm) + '%' : '—', over])}
-    ${num(S.rate, 0) > 0 || brutto > 0 ? g(['sum_brutto', 'sum_netto', 'sum_night'], [money(brutto), money(brutto * num(S.netto, 72) / 100), fnum(night)]) : ''}
+    ${num(S.rate, 0) > 0 || brutto > 0 ? `<div class="grid"><div><b>${money(brutto)}</b><small>${t('sum_pay')}</small></div></div>` : ''}
   </div>
   <button class="btn tonal mt" data-act="csv">⬇ ${t('export_csv')}</button>
   ${list.length ? list.map(histCard).join('') + `<p class="hint mt">${t('long_press_delete')}</p>` : `<p class="hint center mt3">${t('history_empty')}</p>`}`;
@@ -468,7 +485,7 @@ function exportCsv() {
   let s = '﻿' + t('csv_header') + '\r\n';
   HIST.forEach((o) => {
     const workH = o.workMin / 60;
-    s += [new Date(o.startR).toISOString().slice(0, 10), k[o.kind] || '', hm(o.startR), hm(o.endR), dec(o.paidH), dec(o.nightH),
+    s += [new Date(o.startR).toISOString().slice(0, 10), k[o.kind] || '', hm(o.startR), hm(o.endR), dec(o.paidH),
       o.picks, o.norm, pct(o), workH > 0 ? dec(o.picks / workH) : '', o.overCount, dec(o.pay)].join(';') + '\r\n';
   });
   const a = document.createElement('a');
@@ -523,15 +540,14 @@ function settingsHtml() {
   ${f('s_nick', 'nick')}${f('s_team', 'team')}${link}${f('s_url', 'url', 'url')}${tg('s_live', 'live')}
   <h3>${t('s_norm')}</h3>
   ${f('s_norm_per_hour', 'norm', 'number')}${f('s_idle_limit', 'idle', 'number')}${f('s_warn_before', 'warn', 'number')}
-  ${tg('s_repeat', 'repeat')}${tg('s_break_norm', 'breakNoNorm')}${tg('w_sound', 'sound')}
+  ${tg('s_repeat', 'repeat')}${tg('w_sound', 'sound')}
   ${notif ? `<button class="btn hi mt" data-act="notif">🔔 ${t('w_notif')}</button>` : ''}
   <button class="btn hi mt" data-act="test">📳 ${t('s_test_alarm')}</button>
-  <h3>${t('s_time')}</h3>
-  ${opt(t('s_round_up'), S.round === 0, 'data-round="0"')}${opt(t('s_round_near'), S.round === 1, 'data-round="1"')}
+  <h3>${t('s_breaks')}</h3>
+  ${f('s_break8', 'break8', 'number')}${f('s_break12', 'break12', 'number')}${tg('s_breaks_paid', 'breaksPaid')}
+  <p class="hint mt">${t('s_breaks_hint', shiftTarget(8), shiftTarget(12))}</p>
   <h3>${t('s_pay')}</h3>
-  ${f('s_rate', 'rate', 'number')}${f('s_night_bonus', 'nightBonus', 'number')}
-  <div class="row gap"><div class="grow">${f('s_night_from', 'nightFrom', 'number')}</div><div class="grow">${f('s_night_to', 'nightTo', 'number')}</div></div>
-  ${f('s_unpaid_break', 'unpaidBreak', 'number')}${f('s_netto_pct', 'netto', 'number')}
+  ${f('s_rate', 'rate', 'number')}
   <p class="hint mt">${t('s_pay_hint')}</p>
   <h3>${t('s_app')}</h3>
   ${tg('s_screen_on', 'screenOn')}
@@ -565,12 +581,11 @@ document.addEventListener('click', (e) => {
   if (d.theme) { S.theme = +d.theme; saveS(); applyTheme(); return render(); }
   if (d.round) { S.round = +d.round; saveS(); return render(); }
   switch (d.act) {
-    case 'customHours': { const n = askNumber(t('shift_length'), selHours, 1, 24); if (n) { selHours = n; render(); } break; }
     case 'start':
       if (!S.nick && !askNick()) return;
       if ('Notification' in window && Notification.permission === 'default' && !isIOS) Notification.requestPermission();
       startShift(selHours); render(); applyWake(); break;
-    case 'planned': { const n = askNumber(t('shift_length'), SH.plannedH, 1, 24); if (n) { SH.plannedH = n; saveSh(); update(); } break; }
+    case 'planned': { const o = SH.plannedH >= 12 ? 8 : 12; if (confirm(t('switch_hours', o))) { SH.plannedH = o; saveSh(); barsKey = ''; update(); } break; }
     case 'editPicks': { const n = askNumber(t('edit_picks'), picksCount(SH), 0, 9999); if (n != null) { setPicks(n); update(); } break; }
     case 'editStart': {
       const r = prompt(t('edit_start') + ' (HH:MM)', hm(SH.startR));
