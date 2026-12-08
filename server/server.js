@@ -204,7 +204,7 @@ function doGet(e) {
     var rows = [];
     for (var k in agg) {
       var x = agg[k];
-      x.rate = x.hours > 0 ? Math.round(10 * x.picks / x.hours) / 10 : 0;
+      x.rate = x.hours >= 0.25 ? Math.round(10 * x.picks / x.hours) / 10 : 0;
       x.pct = x.norm > 0 ? Math.round(100 * x.picks / x.norm) : 0;
       x.hours = Math.round(x.hours * 10) / 10;
       if (TESTERS.indexOf(x.nick.toLowerCase()) >= 0) x.tag = 'tester';
