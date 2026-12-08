@@ -29,6 +29,36 @@ function load(k, def) {
 function save(k, v) {
   mem[k] = v;
   try { localStorage.setItem('lpp_' + k, JSON.stringify(v)); } catch (e) { /* private mode */ }
+  mirror(k, v);
+}
+// iOS may wipe localStorage (storage pressure, Safari vs home-screen app). Keep a second copy in IndexedDB.
+const MIRROR = ['settings', 'shift', 'history', 'device', 'pending'];
+let idbP = null;
+function idb() {
+  if (!idbP) idbP = new Promise((res, rej) => {
+    const r = indexedDB.open('lpp', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  return idbP;
+}
+function mirror(k, v) {
+  if (!MIRROR.includes(k) || !window.indexedDB) return;
+  idb().then((db) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(JSON.stringify(v), k); }).catch(() => {});
+}
+function restoreFromMirror() { // resolves true if localStorage was empty and data came back from IndexedDB
+  if (!window.indexedDB) return Promise.resolve(false);
+  return idb().then((db) => new Promise((res) => {
+    const out = {}; const tx = db.transaction('kv', 'readonly'); const st = tx.objectStore('kv');
+    MIRROR.forEach((k) => { const g = st.get(k); g.onsuccess = () => { if (g.result != null) out[k] = g.result; }; });
+    tx.oncomplete = () => {
+      const s = out.settings ? JSON.parse(out.settings) : null;
+      if (!s || !s.nick) return res(false);
+      Object.keys(out).forEach((k) => { try { localStorage.setItem('lpp_' + k, out[k]); } catch (e) { /* ignore */ } });
+      res(true);
+    };
+    tx.onerror = () => res(false);
+  })).catch(() => false);
 }
 const DEF = { nick: '', team: '', url: '', norm: 22, idle: 5, warn: 60, repeat: true,
   rate: 0, break8: 30, break12: 45, breaksPaid: true, screenOn: true, live: true,
@@ -120,7 +150,13 @@ function startShift(hours) {
   SH = { id: uuid(), startRaw: now, startR, plannedH: hours, picks: [], adjust: 0, pausedAt: 0, pausedTotal: 0,
     idleBase: Math.max(now, startR), sched: Math.max(0, sched), overCount: 0, overMs: 0, lastSync: 0 };
   S.lastHours = hours; saveS(); saveSh();
-  alarm.reset(); pushArm();
+  alarm.reset(); pushArm(); pushEndRem();
+}
+const plannedEnd = (sh) => sh.startR + sh.plannedH * HOUR;
+const smartEnd = (sh, now) => Math.min(now, Math.max(plannedEnd(sh), sh.picks.length ? sh.picks[sh.picks.length - 1] + MIN : 0));
+function pushEndRem() { // "shift is over — close it?" push 15 min after the planned end (works with the app closed)
+  if (!SH) return pushCall('/endrem', { at: 0 });
+  pushCall('/endrem', { at: plannedEnd(SH) + 15 * MIN, title: t('n_end_title'), body: t('n_end_text', hm(plannedEnd(SH))) });
 }
 function closeGap(now) {
   const limit = Math.max(1, num(S.idle, 5)) * MIN, gap = now - SH.idleBase;
@@ -141,8 +177,8 @@ let staleAsked = 0;
 function askStale() { // shift left running long past its planned end → offer to close it at the planned end
   const now = Date.now();
   if (!SH || now - staleAsked < 30 * MIN) return;
-  const end = SH.startR + SH.plannedH * HOUR;
-  if (now - end < 3 * HOUR) return;
+  const end = smartEnd(SH, now);
+  if (now - plannedEnd(SH) < 3 * HOUR || now - end < HOUR) return;
   staleAsked = now;
   const d = new Date(SH.startR);
   setTimeout(() => {
@@ -180,7 +216,7 @@ function endShift(at) {
   pushDisarm();
   const rec = snapshot(at || Date.now(), true);
   HIST.push(rec); saveH();
-  SH = null; saveSh();
+  SH = null; saveSh(); pushEndRem();
   submit(rec, false);
   if (S.pin && S.autoBackup) backup(false);
   return rec;
@@ -785,7 +821,7 @@ document.addEventListener('click', (e) => {
       if (!S.nick && !askNick()) return;
       if ('Notification' in window && Notification.permission === 'default' && !isIOS) Notification.requestPermission();
       startShift(selHours); render(); applyWake(); break;
-    case 'planned': { const o = SH.plannedH >= 12 ? 8 : 12; if (confirm(t('switch_hours', o))) { SH.plannedH = o; saveSh(); barsKey = ''; update(); } break; }
+    case 'planned': { const o = SH.plannedH >= 12 ? 8 : 12; if (confirm(t('switch_hours', o))) { SH.plannedH = o; saveSh(); barsKey = ''; update(); pushEndRem(); } break; }
     case 'editPicks': { const n = askNumber(t('edit_picks'), picksCount(SH), 0, 9999); if (n != null) { setPicks(n); update(); } break; }
     case 'editStart': {
       const r = prompt(t('edit_start') + ' (HH:MM)', hm(SH.startR));
@@ -877,6 +913,9 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 applyTheme();
 render();
 askStale();
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+if (!S.nick) restoreFromMirror().then((ok) => { if (ok) location.reload(); });
+else MIRROR.forEach((k) => { const v = load(k, null); if (v != null) mirror(k, v); }); // keep the copy fresh
 // the alarm keeps ticking; the screen is only redrawn while it is visible (saves battery)
 setInterval(() => { const now = Date.now(); alarm.tick(now); if (!document.hidden) update(); }, 1000);
 loadConfig().then(() => { register(false); pushRefresh(); pushRemind(); });

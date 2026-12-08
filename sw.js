@@ -1,5 +1,5 @@
 // LPP Stats service worker: network-first (updates arrive on next open), cache fallback offline.
-const CACHE = 'lpp-1.6.5';
+const CACHE = 'lpp-1.7';
 const FILES = ['./', 'index.html', 'app.js', 'i18n.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-180.png'];
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).catch(() => {})); });
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())));

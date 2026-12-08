@@ -26,11 +26,11 @@ export default {
         const r = await env.PUSH.get(env.PUSH.idFromName('__vapid__')).fetch('https://do/vapid-public');
         return json(req, await r.json());
       }
-      if (req.method === 'POST' && ['/arm', '/disarm', '/test', '/remind'].includes(path)) {
+      if (req.method === 'POST' && ['/arm', '/disarm', '/test', '/remind', '/endrem'].includes(path)) {
         const body = await req.json();
         if (!/^[\w-]{8,64}$/.test(String(body.device || ''))) return json(req, { ok: false, error: 'device' }, 400);
         // reminders live in their own object so they never clash with the idle alarm
-        const stub = env.PUSH.get(env.PUSH.idFromName((path === '/remind' ? 'r:' : 'd:') + body.device));
+        const stub = env.PUSH.get(env.PUSH.idFromName((path === '/remind' ? 'r:' : path === '/endrem' ? 'e:' : 'd:') + body.device));
         const r = await stub.fetch('https://do' + path, { method: 'POST', body: JSON.stringify(body) });
         return json(req, await r.json(), r.status);
       }
@@ -71,6 +71,14 @@ export class PushDO {
       return reply({ ok: true });
     }
     if (!b.sub || !b.sub.endpoint || !b.sub.keys) return reply({ ok: false, error: 'sub' }, 400);
+    if (path === '/endrem') { // one-shot "shift is over — close it?"
+      await this.ctx.storage.deleteAlarm();
+      const at = Number(b.at) || 0;
+      if (at < Date.now() || at > Date.now() + 30 * 3600000) { await this.ctx.storage.delete('er'); return reply({ ok: true, off: true }); }
+      await this.ctx.storage.put('er', { sub: b.sub, title: String(b.title || ''), body: String(b.body || '') });
+      await this.ctx.storage.setAlarm(at);
+      return reply({ ok: true, next: at });
+    }
     if (path === '/remind') {
       await this.ctx.storage.deleteAlarm();
       if (!b.on) { await this.ctx.storage.delete('rm'); return reply({ ok: true, off: true }); }
@@ -105,6 +113,12 @@ export class PushDO {
   }
 
   async alarm() {
+    const er = await this.ctx.storage.get('er');
+    if (er) {
+      await sendPush(er.sub, { title: er.title, body: er.body, tag: 'endshift' }, await this.keys(), SUBJECT);
+      await this.ctx.storage.delete('er');
+      return;
+    }
     const rm = await this.ctx.storage.get('rm');
     if (rm) { // weekly "shift starts soon" reminder: send, then schedule the next one
       const status = await sendPush(rm.sub, { title: rm.title, body: rm.body, tag: 'remind' }, await this.keys(), SUBJECT);
