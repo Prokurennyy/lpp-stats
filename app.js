@@ -640,6 +640,8 @@ document.addEventListener('keydown', (e) => {
 function deleteShift(id) {
   if (!id || !confirm(t('delete_shift_q'))) return;
   HIST = HIST.filter((o) => o.id !== id); saveH(); render();
+  const body = { action: 'delete', key: CFG.key, id, nick: S.nick };
+  if (!sheetUrl()) addPending(body); else post(body).catch(() => addPending(body));
 }
 let lpTimer = null, lpX = 0, lpY = 0;
 document.addEventListener('pointerdown', (e) => {

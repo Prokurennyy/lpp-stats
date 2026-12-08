@@ -74,6 +74,22 @@ function register_(d) {
   return json_({ ok: true });
 }
 
+/** Удаляет смену по её id (id — случайный UUID, известный только телефону, где была смена). */
+function delete_(d) {
+  var id = String(d.id || '').substring(0, 40);
+  if (!id) return json_({ ok: false, error: 'id required' });
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var sh = sheet_();
+    var found = sh.getRange('A:A').createTextFinder(id).matchEntireCell(true).findNext();
+    if (found && found.getRow() > 1) sh.deleteRow(found.getRow());
+  } finally {
+    lock.releaseLock();
+  }
+  return json_({ ok: true });
+}
+
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -87,6 +103,7 @@ function doPost(e) {
     var d = JSON.parse(e.postData.contents);
     if (d.key !== KEY) return json_({ ok: false, error: 'bad key' });
     if (d.action === 'register') return register_(d);
+    if (d.action === 'delete') return delete_(d);
     if (d.action !== 'submit') return json_({ ok: false, error: 'unknown action' });
     var nick = clean_(d.nick, 24).trim();
     var id = String(d.id || '').substring(0, 40);
