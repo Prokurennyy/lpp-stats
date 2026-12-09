@@ -140,6 +140,20 @@ const money = (v) => v.toFixed(2).replace('.', ',') + ' zł';
 const kinds = () => [t('kind_morning'), t('kind_day'), t('kind_night')];
 const picksCount = (sh) => Math.max(0, sh.picks.length + (sh.adjust || 0));
 const deadline = (sh) => sh.idleBase + Math.max(1, num(S.idle, 5)) * MIN;
+// remote settings from config.json ("rc"), clamped so a typo can't break the app
+const rc = () => load('rc', {}) || {};
+const rcI = (k, def, min, max) => { const v = Number(rc()[k]); return Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : def; };
+const rcOn = (f) => !(rc().flags && rc().flags[f] === false);
+const winMin = () => rcI('windowMin', 10, 0, 30), autoEndMin = () => rcI('autoEndMin', 30, 10, 240);
+const muteMin = () => rcI('muteMin', 10, 1, 30), syncMin = () => rcI('syncMin', 5, 2, 60);
+const autoEndOn = () => S.autoEnd !== false && rcOn('autoEnd');
+const announce = () => { const a = rc().announce; return a ? String(a[['ru', 'uk', 'pl'][LANG]] || a.ru || '').slice(0, 300) : ''; };
+const quietFrom = (sh) => winMin() > 0 ? sh.startR + sh.plannedH * HOUR - winMin() * MIN : Infinity;
+const inEndWin = (sh, now) => now >= quietFrom(sh);
+const inStartWin = (sh, now) => winMin() > 0 && now < sh.startR + winMin() * MIN;
+const muted = (sh, now) => now < (sh.muteUntil || 0);
+const autoEndBase = (sh) => Math.max(sh.startR + sh.plannedH * HOUR, sh.picks.length ? sh.picks[sh.picks.length - 1] : 0);
+const autoEndAt = (sh) => autoEndBase(sh) + autoEndMin() * MIN;
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(16).slice(2));
 
 // ------------------------------------------------------------------ shift actions (port of Store.java)
@@ -148,25 +162,41 @@ function startShift(hours) {
   const sched = scheduledStart(now, S.schedule);
   const startR = sched > 0 ? Math.max(now, sched) : now; // early press isn't paid, being late is deducted
   SH = { id: uuid(), startRaw: now, startR, plannedH: hours, picks: [], adjust: 0, pausedAt: 0, pausedTotal: 0,
-    idleBase: Math.max(now, startR), sched: Math.max(0, sched), overCount: 0, overMs: 0, lastSync: 0 };
+    idleBase: Math.max(now, startR + winMin() * MIN), sched: Math.max(0, sched), overCount: 0, overMs: 0, lastSync: 0 };
   S.lastHours = hours; saveS(); saveSh();
   alarm.reset(); pushArm(); pushEndRem();
 }
 const plannedEnd = (sh) => sh.startR + sh.plannedH * HOUR;
 const smartEnd = (sh, now) => Math.min(now, Math.max(plannedEnd(sh), sh.picks.length ? sh.picks[sh.picks.length - 1] + MIN : 0));
-function pushEndRem() { // "shift is over — close it?" push 15 min after the planned end (works with the app closed)
+function pushEndRem() { // push when the forgotten shift closes (or "close it?" if auto-end is off); works with the app closed
   if (!SH) return pushCall('/endrem', { at: 0 });
+  if (autoEndOn()) return pushCall('/endrem', { at: autoEndAt(SH), title: t('n_auto_title', hm(autoEndBase(SH))), body: t('auto_push_body') });
   pushCall('/endrem', { at: plannedEnd(SH) + 15 * MIN, title: t('n_end_title'), body: t('n_end_text', hm(plannedEnd(SH))) });
 }
+function checkAutoEnd() { // the iPhone can't run code in the background: the shift is closed at the right time on the next open
+  const now = Date.now();
+  if (!SH || !autoEndOn() || now < autoEndAt(SH)) return false;
+  const end = autoEndBase(SH);
+  const rec = endShift(end);
+  render();
+  setTimeout(() => alert(t('auto_closed', hm(end)) + '\n' + t('n_auto_text', rec.picks, fnum(rec.paidH))), 200);
+  return true;
+}
 function closeGap(now) {
-  const limit = Math.max(1, num(S.idle, 5)) * MIN, gap = now - SH.idleBase;
+  const limit = Math.max(1, num(S.idle, 5)) * MIN, gap = Math.min(now, quietFrom(SH)) - SH.idleBase; // hand-in window isn't idle
   if (SH.idleBase && gap > limit) { SH.overCount++; SH.overMs += gap - limit; }
 }
 function plus() {
   const now = Date.now();
   if (SH.procAt) { SH.procTotal = procMs(SH, now); SH.procAt = 0; } // a pick = back on picking
   else if (SH.pausedAt) { SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; } else closeGap(now);
-  SH.picks.push(now); SH.idleBase = now; saveSh(); alarm.reset(); pushArm();
+  const afterEnd = now > plannedEnd(SH);
+  SH.picks.push(now); SH.idleBase = now; SH.muteUntil = 0; saveSh(); alarm.reset(); pushArm();
+  if (afterEnd) pushEndRem(); // overtime moves the auto-end
+}
+function toggleMute() {
+  const now = Date.now();
+  SH.muteUntil = muted(SH, now) ? 0 : now + muteMin() * MIN; saveSh(); alarm.reset(); pushArm();
 }
 function minus() {
   if (picksCount(SH) === 0) return;
@@ -217,6 +247,7 @@ function endShift(at) {
   const rec = snapshot(at || Date.now(), true);
   HIST.push(rec); saveH();
   SH = null; saveSh(); pushEndRem();
+  setTimeout(checkWebUpdate, 1500);
   submit(rec, false);
   if (S.pin && S.autoBackup) backup(false);
   return rec;
@@ -232,7 +263,7 @@ function payload(rec, live) {
 async function post(body) {
   const u = sheetUrl();
   if (!u) throw new Error('no url');
-  const r = await fetch(u, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' });
+  const r = await fetch(u, { method: 'POST', body: JSON.stringify(body), redirect: 'follow', keepalive: true });
   const j = await r.json();
   if (!j.ok) throw new Error(j.error || 'error');
   return j;
@@ -267,7 +298,7 @@ function flushPending() {
 function syncLive(force) {
   if (!SH || !sheetUrl() || !S.nick) return;
   const now = Date.now();
-  if (!force && (!S.live || now - (SH.lastSync || 0) < 10 * MIN)) return;
+  if (!force && (!S.live || now - (SH.lastSync || 0) < syncMin() * MIN - 5000)) return;
   SH.lastSync = now; saveSh();
   submit(snapshot(now, false), true);
 }
@@ -277,6 +308,7 @@ async function loadConfig() {
     try {
       const j = await (await fetch(u, { cache: 'no-store' })).json();
       if (j.pushUrl && String(j.pushUrl).startsWith('https://')) save('pushUrl', String(j.pushUrl).trim().replace(/\/$/, ''));
+      if (j.rc && typeof j.rc === 'object' && JSON.stringify(j.rc) !== JSON.stringify(rc())) { save('rc', j.rc); if (SH) { pushArm(); pushEndRem(); } render(); }
       if (j.sheetUrl && String(j.sheetUrl).startsWith('https://')) { save('remoteUrl', j.sheetUrl.trim()); flushPending(); register(false); return; }
     } catch (e) { /* try next */ }
   }
@@ -315,7 +347,7 @@ const alarm = {
     } catch (e) { /* ignore */ }
   },
   tick(now) {
-    if (!SH || idleStopped(SH)) return;
+    if (!SH || idleStopped(SH) || muted(SH, now) || inEndWin(SH, now)) return;
     const left = deadline(SH) - now, warn = num(S.warn, 60) * 1000;
     if (warn > 0 && left > 0 && left <= warn && this.warnedFor !== SH.idleBase) {
       this.warnedFor = SH.idleBase;
@@ -347,9 +379,11 @@ async function pushCall(path, extra) {
 }
 function pushArm() {
   if (!SH || idleStopped(SH) || !pushOn()) return;
-  const over = deadline(SH), warn = num(S.warn, 60) * 1000;
+  const mu = SH.muteUntil || 0, q = quietFrom(SH);
+  const over = Math.max(deadline(SH), mu), warn = num(S.warn, 60) * 1000;
+  if (over >= q) return pushDisarm(); // hand-in window: no signal
   pushCall('/arm', {
-    overAt: over, warnAt: warn > 0 ? over - warn : 0, repeat: !!S.repeat,
+    overAt: over, warnAt: warn > 0 && over - warn > mu ? over - warn : 0, repeat: !!S.repeat, stopAt: Number.isFinite(q) ? q : 0,
     texts: { warnTitle: t('n_warn', mmss(warn)), warnBody: t('n_over_text'), overTitle: t('n_over', num(S.idle, 5)), overBody: t('n_over_text') },
   });
 }
@@ -492,7 +526,7 @@ function idleHtml() {
 }
 
 function activeHtml() {
-  return `<div class="row head"><h1 class="grow">${esc(t('hello', S.nick))}</h1><button class="pill" data-act="planned" id="hChip"></button></div>
+  return `<div class="row head"><h1 class="grow">${esc(t('hello', S.nick))}</h1><button class="pill" data-act="planned" id="hChip"></button></div>${announce() ? `<div class="card mt ter"><p class="b14">📢 ${esc(announce())}</p></div>` : ''}
   <div class="card pc mt">
     <p class="lbl">${t('picks')}</p>
     <div class="row bottom"><span class="huge" id="vPicks" data-act="editPicks">0</span><span class="grow tgt" id="vTarget"></span><span class="diff" id="vDiff"></span></div>
@@ -501,7 +535,7 @@ function activeHtml() {
     <p class="b15 mt" id="vPct"></p><p class="m13 mt" id="vWeek"></p>
   </div>
   <div class="card mt" id="cIdle">
-    <div class="row"><div class="grow"><p class="lbl" id="vIdleT"></p><p class="idle" id="vIdle">05:00</p></div><button class="btn tonal" id="bPause" data-act="pause"></button></div>
+    <div class="row"><div class="grow"><p class="lbl" id="vIdleT"></p><p class="idle" id="vIdle">05:00</p></div><button class="btn hi" id="bMute" data-act="mute"></button><button class="btn tonal" id="bPause" data-act="pause"></button></div>
     <div class="bar mt"><i id="bIdle"></i></div>
     <p class="hint mt" id="vIdleSub"></p>
     <button class="btn hi mt" id="bProc" data-act="proc"></button>
@@ -559,6 +593,9 @@ function update() {
   let cls = '';
   $('bProc').textContent = onProc ? '↩ ' + t('proc_back') : '🔄 ' + t('proc_btn');
   $('bPause').style.display = onProc ? 'none' : '';
+  const endWin = inEndWin(SH, now), mu = muted(SH, now);
+  $('bMute').style.display = onProc || paused || endWin || !rcOn('mute') ? 'none' : '';
+  $('bMute').textContent = mu ? '🔕 ' + mmss(SH.muteUntil - now + 999) : '🔕 ' + muteMin();
   if (onProc) {
     cls = 'ter'; $('vIdleT').textContent = t('on_proc'); $('vIdle').textContent = hms(now - SH.procAt); bI.style.width = '0%';
   } else if (paused) {
@@ -566,12 +603,14 @@ function update() {
     bI.style.width = '0%'; $('bPause').textContent = '▶ ' + t('resume'); $('bPause').className = 'btn pri';
   } else {
     $('bPause').textContent = '☕ ' + t('pause'); $('bPause').className = 'btn tonal';
-    if (left < 0) { cls = 'over'; $('vIdleT').textContent = t('idle_over'); $('vIdle').textContent = '+' + mmss(-left); bI.style.width = '100%'; }
+    if (endWin) { $('vIdleT').textContent = t('end_window'); $('vIdle').textContent = mmss(Math.max(0, plannedEnd(SH) - now) + 999); bI.style.width = '0%'; }
+    else if (left < 0) { cls = mu ? '' : 'over'; $('vIdleT').textContent = t('idle_over'); $('vIdle').textContent = '+' + mmss(-left); bI.style.width = '100%'; }
     else {
-      if (left <= num(S.warn, 60) * 1000) cls = 'warnc';
-      $('vIdleT').textContent = t('idle_title'); $('vIdle').textContent = mmss(left + 999);
-      bI.style.width = (100 * left / limit) + '%';
+      if (left <= num(S.warn, 60) * 1000 && !mu) cls = 'warnc';
+      $('vIdleT').textContent = t(inStartWin(SH, now) ? 'start_window' : 'idle_title'); $('vIdle').textContent = mmss(left + 999);
+      bI.style.width = Math.min(100, 100 * left / limit) + '%';
     }
+    if (mu) $('vIdleT').textContent = '🔕 ' + $('vIdleT').textContent;
   }
   card.className = 'card mt ' + cls;
   const usedB = pausedMs(SH, now);
@@ -755,6 +794,8 @@ function settingsHtml() {
   <h3>${t('s_profile')}</h3>
   ${f('s_nick', 'nick')}${f('s_team', 'team')}${link}${f('s_url', 'url', 'url')}${tg('s_live', 'live')}
   <h3>${t('s_norm')}</h3>
+  <label class="toggle mt"><span class="grow">${t('s_auto_end')}</span><input type="checkbox" data-bkey="autoEnd" ${S.autoEnd !== false ? 'checked' : ''}><i></i></label>
+  <p class="hint mt">${t('s_auto_end_hint', autoEndMin(), winMin())}</p>
   ${f('s_norm_per_hour', 'norm', 'number')}${f('s_idle_limit', 'idle', 'number')}${f('s_warn_before', 'warn', 'number')}
   ${tg('s_repeat', 'repeat')}${tg('w_sound', 'sound')}
   ${!pushUrl() ? '' : `<h3>${t('push_title')}</h3>
@@ -838,6 +879,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'pause': SH.pausedAt ? resume() : pause(); update(); break;
+    case 'mute': toggleMute(); update(); break;
     case 'proc': SH.procAt ? endProc() : startProc(); update(); break;
     case 'end': {
       const r = snapshot(Date.now(), true);
@@ -905,26 +947,39 @@ document.addEventListener('input', (e) => {
     S[k] = typeof DEF[k] === 'number' ? num(el.value, k === 'rate' || k === 'nightBonus' ? 0 : DEF[k]) : el.value.trim();
     saveS();
     if (k === 'remindTime' || k === 'remindBefore') pushRemindSoon();
-  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); if (el.dataset.bkey === 'remindOn') { pushRemind(); render(); } }
+  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); if (el.dataset.bkey === 'remindOn') { pushRemind(); render(); } if (el.dataset.bkey === 'autoEnd') pushEndRem(); }
 });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { update(); applyWake(); flushPending(); askStale(); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { if (!checkAutoEnd()) askStale(); update(); applyWake(); flushPending(); syncLive(false); }
+  else if (SH) syncLive(true); // iOS stops the page right after this: send the progress now
+});
 
 // ------------------------------------------------------------------ boot
 applyTheme();
 render();
-askStale();
+if (!checkAutoEnd()) askStale();
+setTimeout(whatsNew, 600);
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if (!S.nick) restoreFromMirror().then((ok) => { if (ok) location.reload(); });
 else MIRROR.forEach((k) => { const v = load(k, null); if (v != null) mirror(k, v); }); // keep the copy fresh
 // the alarm keeps ticking; the screen is only redrawn while it is visible (saves battery)
-setInterval(() => { const now = Date.now(); alarm.tick(now); if (!document.hidden) update(); }, 1000);
+setInterval(() => { const now = Date.now(); alarm.tick(now); if (SH && now >= autoEndAt(SH)) checkAutoEnd(); if (!document.hidden) update(); }, 1000);
 loadConfig().then(() => { register(false); pushRefresh(); pushRemind(); });
 if (!S.nick) setTimeout(() => { if (askNick()) render(); }, 400);
 // Self-update: if the site has a newer version than this page, reload once (iOS keeps home-screen apps alive for days).
+const newer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+function whatsNew() {
+  const seen = load('seenVer', '');
+  if (seen === CFG.version) return;
+  save('seenVer', CFG.version);
+  if (!S.nick || (!seen && !HIST.length && !SH)) return; // fresh install
+  alert(t('whats_new_title', CFG.version) + '\n\n' + t('whats_new_text'));
+}
 function checkWebUpdate() {
   fetch('release/version.json?t=' + Date.now(), { cache: 'no-store' }).then((r) => r.json()).then((j) => {
     const v = j && j.versionName;
-    if (!v || v === CFG.version || sessionStorage.getItem('lpp_reloaded') === v) return;
+    if (!v || !newer(v, CFG.version) || sessionStorage.getItem('lpp_reloaded') === v) return;
+    if (SH) return; // never reload in the middle of a shift: picked up after «Закончить смену»
     sessionStorage.setItem('lpp_reloaded', v);
     navigator.serviceWorker && navigator.serviceWorker.getRegistration().then((r) => r && r.update()).catch(() => {});
     setTimeout(() => location.reload(), 600);

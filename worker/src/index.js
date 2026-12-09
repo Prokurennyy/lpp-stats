@@ -103,7 +103,7 @@ export class PushDO {
     if (overAt < now - 10 * 60000 || overAt > now + 12 * 3600000) return reply({ ok: false, error: 'time' }, 400);
     const t = b.texts || {};
     const st = {
-      sub: b.sub, overAt, repeat: !!b.repeat, count: 0,
+      sub: b.sub, overAt, repeat: !!b.repeat, count: 0, stopAt: Number(b.stopAt) || 0,
       texts: { warnTitle: String(t.warnTitle || ''), warnBody: String(t.warnBody || ''), overTitle: String(t.overTitle || ''), overBody: String(t.overBody || '') },
       stage: warnAt > now + 1000 && warnAt < overAt ? 'warn' : 'over',
     };
@@ -141,7 +141,7 @@ export class PushDO {
       st.stage = 'over';
       await this.ctx.storage.put('st', st);
       await this.ctx.storage.setAlarm(st.overAt);
-    } else if (st.repeat && ++st.count < MAX_REPEATS) {
+    } else if (st.repeat && ++st.count < MAX_REPEATS && (!st.stopAt || Date.now() + 60000 < st.stopAt)) {
       await this.ctx.storage.put('st', st);
       await this.ctx.storage.setAlarm(Date.now() + 60000);
     } else {
