@@ -180,7 +180,7 @@ textarea{width:100%;border:0;border-radius:14px;background:var(--bg);padding:10p
   <div class="w">
     <div class="gt">Оформление</div>
     <div class="grp">
-      <div class="row"><span class="t">Стиль<div class="s">Авто: iOS на iPhone, One UI на Android</div></span></div>
+      <div class="row"><span class="t">Стиль<div class="s">Авто: iOS в веб-версии и на iPhone, One UI в APK для Android</div></span></div>
       <div class="sg"><div class="seg" id="sUi"></div></div>
       <div class="gls"><div class="row"><span class="t">Стекло</span></div>
       <div class="rng"><input type="range" id="sGlass" min="0" max="100" step="1" aria-label="Прозрачность стекла"><div class="lb"><span>Прозрачнее</span><span>Матовее</span></div></div></div>
@@ -327,7 +327,7 @@ function applyTheme(){
   const r=document.documentElement.style,h=S.seed==='sys'?hueOf(sysAccent):+S.seed;
   const base=dark?{bg:'#000000',card:'#171717',on:'#f4f4f4',sub:'#8e8e8e',sep:'#262626',fill:'#262626',pill:'#3a3a3a',err:'#ff5a5f'}:{bg:'#f2f2f2',card:'#ffffff',on:'#0b0b0b',sub:'#7b7b7b',sep:'#e7e7e7',fill:'#ececec',pill:'#ffffff',err:'#e5383b'};
   const acc=mono()?(dark?{acc:'#f4f4f4',onacc:'#000'}:{acc:'#0b0b0b',onacc:'#fff'}):(dark?{acc:hx(h,70,72),onacc:'#000'}:{acc:hx(h,60,42),onacc:'#fff'});
-  const isIOS=S.ui==='ios'||(S.ui==='auto'&&IOSDEV);document.documentElement.classList.toggle('ios',isIOS);
+  const isIOS=S.ui==='ios'||(S.ui==='auto'&&(IOSDEV||!AND));document.documentElement.classList.toggle('ios',isIOS);
   const g=Math.max(0,Math.min(100,+S.glass||0))/100;
   const gl=dark?{bg:'#000000',b1:'#2c2c30',b2:'#18181b',glass:`rgb(32 32 36/${(.32+g*.56).toFixed(2)})`,glass2:`rgb(30 30 34/${(.6+g*.35).toFixed(2)})`,gbd:'rgb(255 255 255/.12)',ghl:'rgb(255 255 255/.16)',gsh:'.45',gbar:'rgb(18 18 20/.92)',ifill:'rgb(120 120 128/.24)',blur:(30-g*8)+'px'}
     :{bg:'#e8e8ed',b1:'#c9c9d1',b2:'#ffffff',glass:`rgb(255 255 255/${(.28+g*.6).toFixed(2)})`,glass2:`rgb(250 250 252/${(.62+g*.33).toFixed(2)})`,gbd:'rgb(255 255 255/.75)',ghl:'rgb(255 255 255/.95)',gsh:'.08',gbar:'rgb(244 244 247/.9)',ifill:'rgb(120 120 128/.13)',blur:(30-g*8)+'px'};
