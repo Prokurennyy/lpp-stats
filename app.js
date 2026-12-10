@@ -1424,6 +1424,9 @@ async function adminSheet() {
   const row = (u) => `<div class="drow"><span class="grow"><b>${esc(u.nick)}</b><br><span class="m13 var">${esc(u.platform || '?')} ${esc(u.version || '?')} · ${ago(u.seen)} ${t('adm_ago')}${/^LPP-/.test(u.acc) ? ' · ' + esc(u.acc) : ''}</span></span></div>`;
   openSheet(`<h2>🛠 ${t('adm_title')}</h2>
     <div class="grid3 mt2"><div><b>${accs.length}</b><p>${t('adm_accs')}</p></div><div><b>${us.length}</b><p>${t('adm_users')}</p></div><div><b>${old.length}</b><p>${t('adm_old')}</p></div></div>
+    <p class="lbl mt2">⚔ ${t('adm_duel')}</p>
+    <div class="row gap mt"><select class="field grow" id="admDa">${accs.map((x) => `<option value="${esc(x.acc)}">${esc(x.nick)}</option>`).join('')}</select><span class="vs">vs</span><select class="field grow" id="admDb">${accs.map((x, k) => `<option value="${esc(x.acc)}" ${k === 1 ? 'selected' : ''}>${esc(x.nick)}</option>`).join('')}</select></div>
+    <button class="btn pri mt" data-act="admDuel">${t('adm_duel_go')}</button>
     <p class="lbl mt2">⚠ ${t('adm_flagged')} (${(r.flagged || []).length})</p>${(r.flagged || []).map((f) => `<div class="drow"><span class="grow"><b>${esc(f.nick)}</b><br><span class="m13 var">${new Date(f.start).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${f.picks} ${t('st_picks')} · ${f.hours} ч</span></span><span class="tbad b14">${esc(f.why)}</span></div>`).join('') || `<p class="hint">—</p>`}
     <p class="lbl mt2">${t('adm_old_list')} (${old.length})</p>${old.map(row).join('') || `<p class="hint">—</p>`}
     <p class="lbl mt2">${t('adm_noacc')} (${noAcc.length})</p>${noAcc.map(row).join('') || `<p class="hint">—</p>`}
@@ -1456,6 +1459,12 @@ document.addEventListener('click', (e) => {
     case 'duel': return duel(d.to, d.nick);
     case 'admin': return adminSheet();
     case 'admReset': return adminReset(d.acc, d.nick);
+    case 'admDuel': {
+      const ac = ACC(), da = $('admDa').value, db = $('admDb').value;
+      if (!ac || da === db) return alert(t('adm_duel_same'));
+      accCall({ action: 'acc_admin_duel', acc: ac.acc, token: ac.token, a: da, b: db }).then((r) => alert(r.ok ? t(r.already ? 'adm_duel_already' : 'adm_duel_ok') : accErr(r.error)));
+      return;
+    }
     case 'winSet': S[d.k] = d.v; saveS(); winterApply(); render(); return;
     case 'updGo': if (!updBusy) { updBusy = true; sheetMsg(t('loading'), true); try { NATIVE.installUpdate(); } catch (e) { updBusy = false; } } return;
     case 'updCheck': return checkApkUpdate(true);
