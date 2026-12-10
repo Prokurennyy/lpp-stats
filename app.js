@@ -285,7 +285,7 @@ function snapshot(endRaw, finished) {
     workMin: Math.floor(w / MIN), norm: normFor(w, num(S.norm, 22)), normPerHour: num(S.norm, 22), paidH: paid,
     nightH: night, pay: pay(paid), overCount: SH.overCount, overMin: Math.floor(SH.overMs / MIN),
     kind: shiftKind(startR), bestHour: bestHour(startR, SH.picks), procMin: Math.floor(procMs(SH, endRaw) / MIN), finished,
-    q: quests(SH, picksCount(SH), normFor(w, num(S.norm, 22)), true).bits, qs: questPick(SH.id), even: evenness(SH), guess: SH.guess == null ? '' : SH.guess };
+    q: quests(SH, picksCount(SH), normFor(w, num(S.norm, 22)), true).bits, qs: questPick(SH.id), b1: burst(SH.picks, MIN), b10: burst(SH.picks, 10 * MIN), adj: SH.adjust || 0, even: evenness(SH), guess: SH.guess == null ? '' : SH.guess };
 }
 function endShift(at) {
   if (SH.pausedAt) resume();
@@ -309,7 +309,7 @@ const pct = (r) => r.norm > 0 ? Math.round(100 * r.picks / r.norm) : 0;
 function payload(rec, live) {
   return { action: 'submit', key: CFG.key, nick: S.nick, team: S.team, id: rec.id,
     date: new Date(rec.startR).toISOString().slice(0, 10), start: rec.startR, end: rec.endR,
-    hours: Math.round(rec.workMin / 60 * 100) / 100, picks: rec.picks, norm: rec.norm, kind: rec.kind, live, streak: streak(), acc: (ACC() || {}).acc || '', q: rec.q || 0, guess: rec.guess == null ? '' : rec.guess, even: rec.even == null ? '' : rec.even };
+    hours: Math.round(rec.workMin / 60 * 100) / 100, picks: rec.picks, norm: rec.norm, kind: rec.kind, live, streak: streak(), acc: (ACC() || {}).acc || '', b1: rec.b1 || 0, b10: rec.b10 || 0, adj: rec.adj || 0, q: rec.q || 0, guess: rec.guess == null ? '' : rec.guess, even: rec.even == null ? '' : rec.even };
 }
 async function post(body) {
   if (NATIVE && NATIVE.isBeta() && body.action !== 'restore' && !String(body.action).startsWith('acc_')) return { ok: true, beta: true }; // beta: nothing goes to the table
@@ -1243,6 +1243,12 @@ function funRatingHtml(j) {
 }
 // the boss: a simple robot drawn here (line art, fits the black-and-white look)
 const BOSS_SVG = '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M32 6v7"/><circle cx="32" cy="5" r="2.2" fill="currentColor"/><rect x="14" y="13" width="36" height="28" rx="9"/><circle cx="24.5" cy="26" r="4.2" class="eye"/><circle cx="39.5" cy="26" r="4.2" class="eye"/><path d="M24 34.5h16"/><path d="M27.5 34.5v3M32 34.5v3M36.5 34.5v3"/><path d="M9 22v10M55 22v10"/><path d="M22 41v5h20v-5"/><rect x="18" y="46" width="28" height="12" rx="5"/><path d="M27 52h10"/></svg>';
+/** Anti-cheat: the most picks inside any window of this length (real picking is a pick every couple of minutes). */
+function burst(picks, win) {
+  const p = (picks || []).slice().sort((a, b) => a - b); let best = 0;
+  for (let i = 0, j = 0; i < p.length; i++) { while (p[i] - p[j] > win) j++; best = Math.max(best, i - j + 1); }
+  return best;
+}
 const fmtInt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 function profileFunHtml(s, j) {
   const q = s.quests || [], d = s.duels || [0, 0, 0], tot = q.reduce((a, b) => a + (b || 0), 0);
@@ -1418,6 +1424,7 @@ async function adminSheet() {
   const row = (u) => `<div class="drow"><span class="grow"><b>${esc(u.nick)}</b><br><span class="m13 var">${esc(u.platform || '?')} ${esc(u.version || '?')} · ${ago(u.seen)} ${t('adm_ago')}${/^LPP-/.test(u.acc) ? ' · ' + esc(u.acc) : ''}</span></span></div>`;
   openSheet(`<h2>🛠 ${t('adm_title')}</h2>
     <div class="grid3 mt2"><div><b>${accs.length}</b><p>${t('adm_accs')}</p></div><div><b>${us.length}</b><p>${t('adm_users')}</p></div><div><b>${old.length}</b><p>${t('adm_old')}</p></div></div>
+    <p class="lbl mt2">⚠ ${t('adm_flagged')} (${(r.flagged || []).length})</p>${(r.flagged || []).map((f) => `<div class="drow"><span class="grow"><b>${esc(f.nick)}</b><br><span class="m13 var">${new Date(f.start).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${f.picks} ${t('st_picks')} · ${f.hours} ч</span></span><span class="tbad b14">${esc(f.why)}</span></div>`).join('') || `<p class="hint">—</p>`}
     <p class="lbl mt2">${t('adm_old_list')} (${old.length})</p>${old.map(row).join('') || `<p class="hint">—</p>`}
     <p class="lbl mt2">${t('adm_noacc')} (${noAcc.length})</p>${noAcc.map(row).join('') || `<p class="hint">—</p>`}
     <p class="lbl mt2">${t('adm_accs_list')} (${accs.length})</p>${accs.map((x) => `<div class="drow"><span class="grow"><b>${esc(x.acc)}</b> ${esc(x.avatar)} ${esc(x.nick)}<br><span class="m13 var">${t('adm_made')} ${ago(x.made)} ${t('adm_ago')} · ${t('adm_seen')} ${ago(x.seen)} ${t('adm_ago')}</span></span><button class="chip" data-act="admReset" data-acc="${esc(x.acc)}" data-nick="${esc(x.nick)}">${t('adm_reset')}</button></div>`).join('')}
