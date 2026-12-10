@@ -1,4 +1,13 @@
 {
   "sheetUrl": "https://script.google.com/macros/s/AKfycbzss8tH6vVF86k7odwVCI1R3fpyXIJ7dAWF14sZaQPdlx4NbEvFIjrqp-SATL34N6Ab/exec",
-  "pushUrl": "https://lpp-stats-push.prokurennyy.workers.dev"
+  "pushUrl": "https://lpp-stats-push.prokurennyy.workers.dev",
+  "rc": {
+    "minVersion": 21,
+    "announce": {
+      "ru": "⚠ Срочно обновите приложение до 2.0: Настройки → Проверить обновления. Смена и история сохранятся. В рейтинге скоро останутся только аккаунты.",
+      "uk": "⚠ Терміново оновіть застосунок до 2.0: Налаштування → Перевірити оновлення. Зміна та історія збережуться. У рейтингу скоро залишаться лише акаунти.",
+      "pl": "⚠ Pilnie zaktualizuj aplikację do 2.0: Ustawienia → Sprawdź aktualizacje. Zmiana i historia zostaną. W rankingu wkrótce zostaną tylko konta."
+    },
+    "announceUpTo": "1.9"
+  }
 }

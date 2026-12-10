@@ -64,35 +64,76 @@ const DEF = { nick: '', team: '', url: '', norm: 22, idle: 5, warn: 60, repeat: 
   rate: 0, break8: 30, break12: 45, breaksPaid: true, screenOn: true, live: true,
   theme: 0, sound: true, lastHours: 8, schedule: '06:00, 14:00, 18:00, 22:00', pin: '', autoBackup: true,
   remindOn: false, remindTime: '06:00', remindDays: '1111100', remindBefore: 15 };
+// Update 1.x → 2.0 on Android: take settings, the open shift and history from the old native screens (once).
+(function importNative() {
+  const N = window.LPPNative;
+  if (!N || !N.takeMigration) return;
+  let d = null;
+  try { d = JSON.parse(N.takeMigration() || 'null'); } catch (e) { d = null; }
+  if (!d || !d.settings) return;
+  const old = load('settings', null);
+  if (!(old && old.nick)) {
+    const src = d.settings, out = {};
+    Object.keys(DEF).forEach((k) => {
+      if (!(k in src)) return;
+      const v = src[k];
+      out[k] = typeof DEF[k] === 'number' ? (isFinite(parseFloat(String(v).replace(',', '.'))) ? parseFloat(String(v).replace(',', '.')) : DEF[k])
+        : typeof DEF[k] === 'boolean' ? v === true || v === 'true' : String(v);
+    });
+    ['autoEnd', 'blur', 'sound'].forEach((k) => { if (k in src) out[k] = src[k] === true || src[k] === 'true'; });
+    if (out.theme > 4) out.theme = 0;
+    save('settings', Object.assign({}, DEF, out));
+    if (src.device) save('device', String(src.device)); // the same row in «Пользователи»
+    if (src.remoteUrl) save('remoteUrl', String(src.remoteUrl));
+    try { if (src.rc) save('rc', JSON.parse(src.rc)); } catch (e) { /* ignore */ }
+    try { const h = JSON.parse(src.history || '[]'); if (Array.isArray(h) && h.length) save('history', h); } catch (e) { /* ignore */ }
+    try { const p = JSON.parse(src.pending || '[]'); if (Array.isArray(p) && p.length) save('pending', load('pending', []).concat(p)); } catch (e) { /* ignore */ }
+    save('seenVer', String(src.seenVer || ''));
+    const o = d.shift || {};
+    if (o.active && o.startR && !load('shift', null)) {
+      const n = (k) => Number(o[k]) || 0;
+      save('shift', { id: String(o.id || Date.now()), startRaw: n('startRaw') || n('startR'), startR: n('startR'), plannedH: n('plannedH') || 8,
+        picks: String(o.picks || '').split(',').filter(Boolean).map((x) => Number(x) * 1000), adjust: n('adjust'),
+        pausedAt: n('pausedAt'), pausedTotal: n('pausedTotal'), procAt: n('procAt'), procTotal: n('procTotal'),
+        idleBase: n('idleBase'), sched: n('sched'), overCount: n('overCount'), overMs: n('overMs'), lastSync: n('lastSync'), muteUntil: n('muteUntil') });
+    }
+  }
+  try { N.migrationDone(); } catch (e) { /* old bridge */ }
+})();
 let S = Object.assign({}, DEF, load('settings', {}));
 let SH = load('shift', null);          // running shift or null
 let HIST = load('history', []);
 const saveS = () => save('settings', S);
-const saveSh = () => save('shift', SH);
-const saveH = () => save('history', HIST);
+// Inside the Android app the page talks to Android through LPPNative: alarms, lock-screen +1, reminders.
+const NATIVE = (typeof window !== 'undefined' && window.LPPNative) || null;
+const saveSh = () => { save('shift', SH); nativeShift(); };
+let nativeShiftAt = 0;
+function nativeShift() {
+  if (!NATIVE) return;
+  nativeShiftAt = Date.now();
+  try {
+    if (!SH) return NATIVE.shift(JSON.stringify({ active: false }));
+    const now = Date.now(), w = workMs(now, SH), norm = normFor(w, num(S.norm, 22));
+    NATIVE.shift(JSON.stringify({ active: true, picks: picksCount(SH), target: shiftTarget(SH.plannedH, procMs(SH, now)), vol: true,
+      idleMs: Math.max(1, num(S.idle, 5)) * MIN, warnMs: num(S.warn, 60) * 1000, line: t('norm_now', norm) }));
+  } catch (e) { /* bridge gone */ }
+}
+/** Picks made with +1 on the lock screen while the page wasn't looking. */
+function takeNativePicks() {
+  if (!NATIVE || !SH) return;
+  let q = [];
+  try { q = JSON.parse(NATIVE.takePicks() || '[]'); } catch (e) { q = []; }
+  if (!q.length) return;
+  q.sort((a, b) => a - b).forEach((ts) => plus(ts));
+  update(); syncLive(false);
+}
+window.lppNativeResume = () => { takeNativePicks(); if (!checkAutoEnd()) askStale(); update(); applyWake(); flushPending(); };
+window.lppPlus = () => { if (SH) doPlus(); };
+const saveH = () => { save('history', HIST); if (typeof accSaveSoon === 'function') accSaveSoon(); };
 const num = (v, d) => { const x = parseFloat(String(v).replace(',', '.')); return isFinite(x) ? x : d; };
 const sheetUrl = () => (S.url || '').trim() || load('remoteUrl', '') || CFG.sheetUrl;
 
 // ------------------------------------------------------------------ calc (port of Calc.java)
-function roundHour(ms, mode) {
-  const d = new Date(ms); d.setSeconds(0, 0);
-  const m = d.getMinutes(); d.setMinutes(0);
-  if (mode === 0 ? m > 0 : m >= 30) d.setHours(d.getHours() + 1);
-  return d.getTime();
-}
-function nightHours(from, to, nf, nt) {
-  if (to <= from || nf === nt) return 0;
-  const c = new Date(from); c.setHours(0, 0, 0, 0); c.setDate(c.getDate() - 1);
-  let total = 0;
-  for (let i = 0; i < 4 && c.getTime() < to; i++) {
-    const s = new Date(c); s.setHours(nf, 0, 0, 0);
-    const e = new Date(c); if (nt <= nf) e.setDate(e.getDate() + 1); e.setHours(nt, 0, 0, 0);
-    const a = Math.max(from, s.getTime()), b = Math.min(to, e.getTime());
-    if (b > a) total += b - a;
-    c.setDate(c.getDate() + 1);
-  }
-  return total / HOUR;
-}
 const normFor = (w, perH) => Math.floor(perH * w / HOUR + 1e-9);
 // nearest scheduled start within ±60 min, or -1 (same as Calc.scheduledStart)
 function scheduledStart(now, schedule) {
@@ -147,7 +188,7 @@ const rcOn = (f) => !(rc().flags && rc().flags[f] === false);
 const winMin = () => rcI('windowMin', 10, 0, 30), autoEndMin = () => rcI('autoEndMin', 30, 10, 240);
 const muteMin = () => rcI('muteMin', 10, 1, 30), syncMin = () => rcI('syncMin', 5, 2, 60);
 const autoEndOn = () => S.autoEnd !== false && rcOn('autoEnd');
-const announce = () => { const a = rc().announce; return a ? String(a[['ru', 'uk', 'pl'][LANG]] || a.ru || '').slice(0, 300) : ''; };
+const announce = () => { const a = rc().announce, upTo = rc().announceUpTo; if (upTo && newer(CFG.version, String(upTo))) return ''; return a ? String(a[['ru', 'uk', 'pl'][LANG]] || a.ru || '').slice(0, 300) : ''; };
 const quietFrom = (sh) => winMin() > 0 ? sh.startR + sh.plannedH * HOUR - winMin() * MIN : Infinity;
 const inEndWin = (sh, now) => now >= quietFrom(sh);
 const inStartWin = (sh, now) => winMin() > 0 && now < sh.startR + winMin() * MIN;
@@ -186,8 +227,8 @@ function closeGap(now) {
   const limit = Math.max(1, num(S.idle, 5)) * MIN, gap = Math.min(now, quietFrom(SH)) - SH.idleBase; // hand-in window isn't idle
   if (SH.idleBase && gap > limit) { SH.overCount++; SH.overMs += gap - limit; }
 }
-function plus() {
-  const now = Date.now();
+function plus(at) {
+  const now = at || Date.now();
   if (SH.procAt) { SH.procTotal = procMs(SH, now); SH.procAt = 0; } // a pick = back on picking
   else if (SH.pausedAt) { SH.pausedTotal += now - SH.pausedAt; SH.pausedAt = 0; } else closeGap(now);
   const afterEnd = now > plannedEnd(SH);
@@ -248,6 +289,7 @@ function endShift(at) {
   HIST.push(rec); saveH();
   SH = null; saveSh(); pushEndRem();
   setTimeout(checkWebUpdate, 1500);
+  if (APP_ANDROID) setTimeout(() => { if (updInfo) showUpdate(); else checkApkUpdate(false); }, 1800);
   submit(rec, false);
   if (S.pin && S.autoBackup) backup(false);
   return rec;
@@ -258,9 +300,10 @@ const pct = (r) => r.norm > 0 ? Math.round(100 * r.picks / r.norm) : 0;
 function payload(rec, live) {
   return { action: 'submit', key: CFG.key, nick: S.nick, team: S.team, id: rec.id,
     date: new Date(rec.startR).toISOString().slice(0, 10), start: rec.startR, end: rec.endR,
-    hours: Math.round(rec.workMin / 60 * 100) / 100, picks: rec.picks, norm: rec.norm, kind: rec.kind, live, streak: streak() };
+    hours: Math.round(rec.workMin / 60 * 100) / 100, picks: rec.picks, norm: rec.norm, kind: rec.kind, live, streak: streak(), acc: (ACC() || {}).acc || '' };
 }
 async function post(body) {
+  if (NATIVE && NATIVE.isBeta() && body.action !== 'restore' && !String(body.action).startsWith('acc_')) return { ok: true, beta: true }; // beta: nothing goes to the table
   const u = sheetUrl();
   if (!u) throw new Error('no url');
   const r = await fetch(u, { method: 'POST', body: JSON.stringify(body), redirect: 'follow', keepalive: true });
@@ -338,7 +381,10 @@ const alarm = {
       tt += d + 0.12;
     });
   },
-  vibrate(p) { try { navigator.vibrate && navigator.vibrate(p); } catch (e) { /* ignore */ } },
+  vibrate(p) {
+    if (NATIVE) { try { NATIVE.vibrate(Array.isArray(p) ? p.reduce((a, b) => a + b, 0) : p); } catch (e) { /* ignore */ } return; }
+    try { navigator.vibrate && navigator.vibrate(p); } catch (e) { /* ignore */ }
+  },
   notify(title) {
     try {
       if (!('Notification' in window) || Notification.permission !== 'granted') return;
@@ -365,13 +411,14 @@ const alarm = {
 };
 
 // ------------------------------------------------------------------ push (idle alarm from the server, works on a locked iPhone)
-const pushUrl = () => load('pushUrl', '');
-const pushOn = () => !!load('pushSub', null) && 'Notification' in window && Notification.permission === 'granted';
+const pushUrl = () => NATIVE ? 'native' : load('pushUrl', '');
+const pushOn = () => !!NATIVE || (!!load('pushSub', null) && 'Notification' in window && Notification.permission === 'granted');
 function urlB64ToBytes(s) {
   const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
   return Uint8Array.from(b, (c) => c.charCodeAt(0));
 }
 async function pushCall(path, extra) {
+  if (NATIVE) { try { return JSON.parse(NATIVE.call(path, JSON.stringify(extra || {}))); } catch (e) { return null; } }
   if (!pushUrl() || !pushOn()) return null;
   const body = Object.assign({ device: deviceId(), sub: load('pushSub', null) }, extra || {});
   try { return await (await fetch(pushUrl() + path, { method: 'POST', body: JSON.stringify(body) })).json(); }
@@ -443,6 +490,7 @@ async function pushRefresh() { // keep the stored subscription in sync with the 
 let wakeLock = null;
 async function applyWake() {
   const want = SH && S.screenOn && tab === 0 && document.visibilityState === 'visible';
+  if (NATIVE) { try { NATIVE.keepScreen(!!want); } catch (e) { /* ignore */ } return; }
   try {
     if (want && !wakeLock && 'wakeLock' in navigator) {
       wakeLock = await navigator.wakeLock.request('screen');
@@ -459,12 +507,15 @@ const THEMES = [
   { dark: 1, bg: '#0E1513', surface: '#1B2220', surfaceHi: '#252B2A', primary: '#82D5C6', onPrimary: '#003731', primaryC: '#005048', onPrimaryC: '#9EF2E2', secondaryC: '#334B47', onSecondaryC: '#CCE8E2', tertiaryC: '#334B60', onTertiaryC: '#CDE5FF', text: '#DDE4E1', textVar: '#BEC9C6', outline: '#899390', stroke: 'transparent' },
   { dark: 1, glass: 1, bg: '#050505', surface: 'rgba(255,255,255,.07)', surfaceHi: 'rgba(255,255,255,.12)', primary: '#FFFFFF', onPrimary: '#000000', primaryC: 'rgba(255,255,255,.10)', onPrimaryC: '#FFFFFF', secondaryC: 'rgba(255,255,255,.16)', onSecondaryC: '#FFFFFF', tertiaryC: 'rgba(255,255,255,.10)', onTertiaryC: '#FFFFFF', text: '#FFFFFF', textVar: 'rgba(255,255,255,.66)', outline: 'rgba(255,255,255,.42)', stroke: 'rgba(255,255,255,.16)' },
 ];
+const iosLook = () => onIOS() || !!NATIVE;
 const onIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if (!onIOS()) document.documentElement.classList.add('inter'); // Inter stands in for SF: tighten big numbers the way SF does
 function applyTheme() {
-  const p = onIOS() ? THEMES[4] : (THEMES[S.theme] || THEMES[0]); // iPhone: Liquid Glass is the one style
+  const p = iosLook() ? THEMES[4] : (THEMES[S.theme] || THEMES[0]); // iPhone (and the app beta): Liquid Glass is the one style
   const st = document.documentElement.style;
   Object.keys(p).forEach((k) => { if (k !== 'dark' && k !== 'glass') st.setProperty('--' + k, p[k]); });
   document.documentElement.classList.toggle('glass', !!p.glass);
+  document.documentElement.classList.toggle('noblur', S.blur === false); // weak phones: glass without live blur
   const sem = p.dark ? { good: '#9CD5A1', goodC: '#00531E', bad: '#FFB4AB', badC: '#93000A', onBadC: '#FFDAD6', warn: '#FFB960', warnC: '#693C00', onWarnC: '#FFDDB8' }
     : { good: '#1B6C2F', goodC: '#B7F1BC', bad: '#BA1A1A', badC: '#FFDAD6', onBadC: '#410002', warn: '#8A5000', warnC: '#FFDDB8', onWarnC: '#2C1600' };
   Object.keys(sem).forEach((k) => st.setProperty('--' + k, sem[k]));
@@ -480,15 +531,50 @@ const standalone = window.matchMedia('(display-mode: standalone)').matches || na
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (tab === 0 && !SH) render(); });
 
+const IC_PATHS = {
+  play: ['f', 'M8 5.2v13.6L18.8 12z'],
+  stop: ['f', 'M7 7h10v10H7z'],
+  edit: ['', 'M4.5 19.5h3.8L18.6 9.2a2.2 2.2 0 0 0-3.1-3.1L5.2 16.4z'],
+  proc: ['', 'M4.5 10a7.8 7.8 0 0 1 13.6-3.7L20 8.2M20 4v4.2h-4.2M19.5 14a7.8 7.8 0 0 1-13.6 3.7L4 15.8M4 20v-4.2h4.2'],
+  back: ['', 'M9.5 6.5 4 12l5.5 5.5M4.5 12h15'],
+  mute: ['', 'M8.5 5.2A6 6 0 0 1 18 10v3.5l1.6 2.7H9M6 9.5v4L4.4 16.2H7M10 19.5a2.2 2.2 0 0 0 4 0M3.5 3.5l17 17'],
+  pause: ['', 'M5 9h11v4.5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 10.2h1.4a2.4 2.4 0 0 1 0 4.8H16M8.5 3.5v2.2M11.5 3v2.7M14.5 3.5v2.2'],
+  csv: ['', 'M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14'],
+  reload: ['', 'M19.5 12.5a7.5 7.5 0 1 1-2.2-5.8M19.5 4v4.5H15'],
+  clock: ['', 'M12 7.5V12l3 1.8M20.5 12a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0z'],
+  trash: ['', 'M5 7h14M10 7V5h4v2M7 7l.9 12h8.2L17 7M10.3 10.5v5.5M13.7 10.5v5.5'],
+};
+const noEmoji = (x) => String(x).replace(/^[^\p{L}\p{N}]+\s*/u, ''); // shared texts still carry the old emoji for the native app
+/** Small line icon, sized to the text it stands next to. */
+const ic = (n) => { const [f, d] = IC_PATHS[n]; return `<svg class="i${f ? ' f' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`; };
+/** Heights of the floating dock (±1 and the tab bar), so the page can scroll under it and still end above it. */
+function measureDock() {
+  const b = document.body.getBoundingClientRect(), nav = $('nav').getBoundingClientRect(), ck = $('clicker');
+  const navH = Math.max(0, b.bottom - nav.top);
+  const st = document.documentElement.style;
+  st.setProperty('--navH', Math.round(navH) + 'px');
+  st.setProperty('--dockH', Math.round(ck && !ck.hidden ? navH + ck.offsetHeight : navH) + 'px');
+}
+if (typeof ResizeObserver !== 'undefined') { const ro = new ResizeObserver(measureDock); ['nav', 'clicker'].forEach((id) => { const e = document.getElementById(id); if (e) ro.observe(e); }); }
+window.addEventListener('resize', measureDock);
+const NAV_SVG = [
+  '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.6 1.6M9.5 2.8h5M12 2.8v3.2M18.2 6.6l1.3-1.3"/>',
+  '<rect x="4.5" y="3.5" width="15" height="17" rx="3"/><path d="M8.5 9h7M8.5 12.5h7M8.5 16h4.5"/>',
+  '<path d="M7.5 4h9v5a4.5 4.5 0 0 1-9 0z"/><path d="M7.5 6H4.5a3 3 0 0 0 3 4M16.5 6h3a3 3 0 0 1-3 4M12 13.5v3.5M8.5 20.5h7M9.5 17h5"/>',
+  '<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/><circle cx="12" cy="12" r="6.6"/>',
+];
 function renderNav() {
   const icons = ['⏱', '📋', '🏆', '⚙'], names = ['tab_shift', 'tab_history', 'tab_rating', 'tab_settings'];
-  $('nav').innerHTML = names.map((n, i) => `<button class="tab ${i === tab ? 'sel' : ''}" data-tab="${i}"><span>${icons[i]}</span>${t(n)}</button>`).join('');
+  const glass = document.documentElement.classList.contains('glass');
+  $('nav').innerHTML = names.map((n, i) => `<button class="tab ${i === tab ? 'sel' : ''}" data-tab="${i}"><span>${glass
+    ? `<svg viewBox="0 0 24 24" class="ico">${NAV_SVG[i]}</svg>` : icons[i]}</span>${t(n)}</button>`).join('');
 }
 function show(i) { if (tab === 3 && i !== 3) { register(false); flushPending(); pushArm(); pushRemind(); } tab = i; render(); applyWake(); }
 
 function render() {
   renderNav();
   $('clicker').hidden = !(tab === 0 && SH);
+  measureDock();
   const m = main();
   barsKey = ''; weekKey = '';
   if (tab === 0) m.innerHTML = SH ? activeHtml() : idleHtml();
@@ -500,7 +586,7 @@ function render() {
 }
 
 function installCard() {
-  if (standalone) return '';
+  if (standalone || NATIVE) return '';
   if (isIOS) return `<div class="card sec"><b>${t('w_install_title')}</b><p>${t('w_install_ios')}</p></div>`;
   if (installEvt) return `<div class="card sec"><b>${t('w_install_title')}</b><button class="btn pri mt" data-act="install">${t('w_install_btn')}</button></div>`;
   return '';
@@ -518,11 +604,11 @@ function idleHtml() {
     <div class="row chips">
       ${opts.map((o) => `<button class="chip ${o === selHours ? 'sel' : ''}" data-hours="${o}">${t('hours_fmt', o)}</button>`).join('')}
     </div>
-    <button class="btn pri big mt2" data-act="start">▶ ${t('start_shift')}</button>
+    <button class="btn pri big mt2" data-act="start">${ic('play')}${t('start_shift')}</button>
     <p class="hint center mt" id="startHint"></p>
   </div>
   <div class="card sec mt"><b>${t('how_title')}</b><p>${t('how_text', fnum(num(S.norm, 22)), num(S.idle, 5))}</p>
-    ${isIOS && !pushOn() ? `<p class="mt"><b>⚠ ${t('w_ios_warn')}</b></p>` : `<p class="hint mt">${t('w_keys')}</p>`}</div>
+    ${isIOS && !pushOn() ? `<p class="mt"><b>⚠ ${t('w_ios_warn')}</b></p>` : (NATIVE || isIOS || /android/i.test(navigator.userAgent) ? '' : `<p class="hint mt">${t('w_keys')}</p>`)}</div>
   ${recordsCard()}
   ${weekLine(Date.now()) ? `<div class="card pc mt"><p class="lbl">${t('week_title')}</p><p class="b16">${weekLine(Date.now())}</p></div>` : ''}
   ${last ? `<p class="lbl mt2">${t('last_shift')}</p>${last}` : ''}`;
@@ -531,6 +617,7 @@ function idleHtml() {
 function activeHtml() {
   return `<div class="row head"><h1 class="grow">${esc(t('hello', S.nick))}</h1><button class="pill" data-act="planned" id="hChip"></button></div>${announce() ? `<div class="card mt ter"><p class="b14">📢 ${esc(announce())}</p></div>` : ''}
   <div class="card pc mt">
+    <div class="ring" aria-hidden="true"><svg viewBox="0 0 100 100"><circle class="rt" cx="50" cy="50" r="43"/><circle class="rp" id="ringP" cx="50" cy="50" r="43"/><circle class="rt" cx="50" cy="50" r="31"/><circle class="rn" id="ringN" cx="50" cy="50" r="31"/></svg><div class="rc"><b id="ringT"></b><small id="ringD"></small></div></div>
     <p class="lbl">${t('picks')}</p>
     <div class="row bottom"><span class="huge" id="vPicks" data-act="editPicks">0</span><span class="grow tgt" id="vTarget"></span><span class="diff" id="vDiff"></span></div>
     <div class="bar mt"><i id="bPicks"></i><b id="bMark"></b></div>
@@ -550,8 +637,8 @@ function activeHtml() {
     <p class="lbl mt2">${t('per_hour_title')}</p><div class="hbars" id="hbars"></div>
   </div>
   <div class="card ter mt"><p class="b18" id="vMoney"></p><p class="m14" id="vMoney2"></p></div>
-  <div class="row mt2 gap"><button class="btn hi grow" data-act="editStart">${t('edit_start')}</button><button class="btn hi grow" data-act="editPicks">${t('edit_picks_short')}</button></div>
-  <button class="btn danger mt" data-act="end">■ ${t('end_shift')}</button>
+  <div class="row mt2 gap"><button class="btn hi grow" data-act="editStart">${ic('clock')}${noEmoji(t('edit_start'))}</button><button class="btn hi grow" data-act="editPicks">${ic('edit')}${noEmoji(t('edit_picks_short'))}</button></div>
+  <button class="btn danger mt" data-act="end">${ic('stop')}${t('end_shift')}</button>
   ${isIOS && !pushOn() ? `<p class="hint center mt">⚠ ${t('w_ios_warn')}</p>` : ''}`;
 }
 
@@ -572,9 +659,17 @@ function update() {
   const pm = procMs(SH, now), onProc = !!SH.procAt;
   const target = shiftTarget(planned, pm), breakMsAll = breakMin(planned) * MIN;
   const diff = picks - norm, paused = !!SH.pausedAt;
-  $('hChip').textContent = kinds()[shiftKind(startR)] + ' · ' + t('hours_fmt', planned) + ' ✎';
+  $('hChip').innerHTML = esc(kinds()[shiftKind(startR)] + ' · ' + t('hours_fmt', planned)) + ic('edit');
   $('vPicks').textContent = picks;
   $('vTarget').textContent = t('of_shift_target', target);
+  const ringP = $('ringP');
+  if (ringP) { // Activity-style rings: outer = shift plan, inner = norm right now
+    const C1 = 2 * Math.PI * 43, C2 = 2 * Math.PI * 31;
+    ringP.style.strokeDasharray = C1; ringP.style.strokeDashoffset = C1 * (1 - Math.min(1, target ? picks / target : 0));
+    $('ringN').style.strokeDasharray = C2; $('ringN').style.strokeDashoffset = C2 * (1 - Math.min(1, norm ? picks / norm : 0));
+    $('ringT').textContent = (target ? Math.floor(100 * picks / target) : 0) + '%';
+    const rd = $('ringD'); rd.textContent = now < startR ? '' : (diff >= 0 ? '+' + diff : '−' + (-diff)); rd.className = diff >= 0 ? 'tgood' : 'tbad';
+  }
   const d = $('vDiff');
   if (now < startR) { d.textContent = '…'; d.className = 'diff'; }
   else { d.textContent = diff >= 0 ? '+' + diff : '−' + (-diff); d.className = 'diff ' + (diff >= 0 ? 'good' : 'bad'); }
@@ -595,18 +690,18 @@ function update() {
 
   const limit = Math.max(1, num(S.idle, 5)) * MIN, left = deadline(SH) - now, card = $('cIdle'), bI = $('bIdle');
   let cls = '';
-  $('bProc').textContent = onProc ? '↩ ' + t('proc_back') : '🔄 ' + t('proc_btn');
+  $('bProc').innerHTML = onProc ? ic('back') + esc(t('proc_back')) : ic('proc') + esc(t('proc_btn'));
   $('bPause').style.display = onProc ? 'none' : '';
   const endWin = inEndWin(SH, now), mu = muted(SH, now);
   $('bMute').style.display = onProc || paused || endWin || !rcOn('mute') ? 'none' : '';
-  $('bMute').textContent = mu ? '🔕 ' + mmss(SH.muteUntil - now + 999) : '🔕 ' + t('mute_btn');
+  $('bMute').innerHTML = ic('mute') + esc(mu ? mmss(SH.muteUntil - now + 999) : t('mute_btn'));
   if (onProc) {
     cls = 'ter'; $('vIdleT').textContent = t('on_proc'); $('vIdle').textContent = hms(now - SH.procAt); bI.style.width = '0%';
   } else if (paused) {
     cls = 'sec'; $('vIdleT').textContent = t('on_pause_short'); $('vIdle').textContent = mmss(now - SH.pausedAt);
-    bI.style.width = '0%'; $('bPause').textContent = '▶ ' + t('resume'); $('bPause').className = 'btn pri';
+    bI.style.width = '0%'; $('bPause').innerHTML = ic('play') + esc(t('resume')); $('bPause').className = 'btn pri';
   } else {
-    $('bPause').textContent = '☕ ' + t('pause'); $('bPause').className = 'btn tonal';
+    $('bPause').innerHTML = ic('pause') + esc(t('pause')); $('bPause').className = 'btn tonal';
     if (endWin) { $('vIdleT').textContent = t('end_window'); $('vIdle').textContent = mmss(Math.max(0, plannedEnd(SH) - now) + 999); bI.style.width = '0%'; }
     else if (left < 0) { cls = mu ? '' : 'over'; $('vIdleT').textContent = t('idle_over'); $('vIdle').textContent = '+' + mmss(-left); bI.style.width = '100%'; }
     else {
@@ -614,7 +709,7 @@ function update() {
       $('vIdleT').textContent = t(inStartWin(SH, now) ? 'start_window' : 'idle_title'); $('vIdle').textContent = mmss(left + 999);
       bI.style.width = Math.min(100, 100 * left / limit) + '%';
     }
-    if (mu) $('vIdleT').textContent = '🔕 ' + $('vIdleT').textContent;
+    if (mu) $('vIdleT').innerHTML = ic('mute') + esc($('vIdleT').textContent);
   }
   card.className = 'card mt ' + cls;
   const usedB = pausedMs(SH, now);
@@ -712,7 +807,7 @@ function histCard(o) {
   if (o.overCount > 0) l3 += ' · ' + t('hist_over', o.overCount);
   if (o.procMin > 0) l3 += ' · ' + t('hist_proc', dur(o.procMin * MIN));
   return `<div class="card mt" data-del="${esc(o.id)}">
-    <div class="row"><b class="grow b16">${esc(day)} · ${kinds()[Math.max(0, Math.min(2, o.kind))]}</b><span class="diff ${p >= 100 ? 'good' : 'bad'}">${p}%</span><button class="trash" data-act="delShift" data-id="${esc(o.id)}" aria-label="${t('delete')}">🗑</button></div>
+    <div class="row"><b class="grow b16">${esc(day)} · ${kinds()[Math.max(0, Math.min(2, o.kind))]}</b><span class="diff ${p >= 100 ? 'good' : 'bad'}">${p}%</span><button class="trash" data-act="delShift" data-id="${esc(o.id)}" aria-label="${t('delete')}">${ic('trash')}</button></div>
     <p class="m14 var">${hm(o.startR)}–${hm(o.endR)} · ${t('paid_h', fnum(o.paidH))}</p>
     <p class="m14">${l3}</p>
     ${o.pay > 0 ? `<p class="b14 acc">${money(o.pay)}</p>` : ''}</div>`;
@@ -734,7 +829,7 @@ function historyHtml() {
     ${num(S.rate, 0) > 0 || brutto > 0 ? `<div class="grid"><div><b>${money(brutto)}</b><small>${t('sum_pay')}</small></div></div>` : ''}
   </div>
   ${monthOffset === 0 ? recordsCard() : ''}
-  <button class="btn tonal mt" data-act="csv">⬇ ${t('export_csv')}</button>
+  <button class="btn tonal mt" data-act="csv">${ic('csv')}${t('export_csv')}</button>
   ${list.length ? list.map(histCard).join('') + `<p class="hint mt">${t('long_press_delete')}</p>` : `<p class="hint center mt3">${t('history_empty')}</p>`}`;
 }
 
@@ -757,7 +852,7 @@ function ratingHtml() {
   let h = `<header><h1>${t('tab_rating')}</h1>${S.team ? `<p class="sub">${esc(t('team_fmt', S.team))}</p>` : ''}</header>
   <div class="row chips">${ids.map((id, i) => `<button class="chip ${id === ratingPeriod ? 'sel' : ''}" data-period="${id}">${t(names[i])}</button>`).join('')}</div>`;
   if (!sheetUrl()) return h + `<div class="card sec mt2"><b class="b18">${t('rating_not_set_title')}</b><p>${t('rating_not_set_msg')}</p></div>`;
-  return h + `<p class="hint center mt3" id="rStatus">${t('loading')}</p><div id="rList"></div><button class="btn hi mt2" data-act="refresh">⟳ ${t('refresh')}</button>`;
+  return h + `<div id="rAcc"></div><p class="hint center mt3" id="rStatus">${t('loading')}</p><div id="rList"></div><button class="btn hi mt2" data-act="refresh">${ic('reload')}${t('refresh')}</button>`;
 }
 async function loadRating() {
   const u = sheetUrl();
@@ -771,13 +866,15 @@ async function loadRating() {
     const rows = j.rows || [];
     if (!rows.length) { $('rStatus').textContent = t('rating_empty'); return; }
     $('rStatus').textContent = t('users_count', j.users != null ? j.users : rows.length);
+    const nb = $('rAcc');
+    if (nb) nb.innerHTML = j.accOnly && !ACC() ? `<div class="card mt"><b class="b16">${t('acc_rating_title')}</b><p class="hint mt">${t('acc_rating_text')}</p><button class="btn pri mt" data-act="accNew">${t('acc_create')}</button></div>` : '';
     $('rList').innerHTML = rows.map((r, i) => {
-      const me = String(r.nick).toLowerCase() === String(S.nick).toLowerCase();
+      const me = ACC() && r.acc ? r.acc === ACC().acc : String(r.nick).toLowerCase() === String(S.nick).toLowerCase();
       const p = Math.round(r.pct), zero = !r.picks && !r.hours;
       const sus = r.tag === 'suspect';
       const rank = zero ? '·' : sus ? '⚠' : i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : String(i + 1);
-      return `<div class="card mt rrow ${me ? 'pc' : ''}"><span class="rank ${i < 3 && !zero && !sus ? 'medal' : ''}">${rank}</span>
-        <div class="grow"><b class="b17">${esc(r.nick)}${r.live ? ' •' : ''}${r.streak >= 2 ? ' 🔥' + r.streak : ''}${r.tag === 'tester' ? ` <span class="tag">${t('tester')}</span>` : ''}${r.tag === 'suspect' ? ` <span class="tag warnt">⚠ ${t('suspect')}</span>` : ''}</b><p class="m13 var">${t('rating_row', r.picks, fnum(r.hours), r.shifts)}</p></div>
+      return `<div class="card mt rrow ${me ? 'pc' : ''}" data-act="profile" data-acc="${esc(r.acc || '')}" data-nick="${esc(r.nick)}"><span class="rank ${i < 3 && !zero && !sus ? 'medal' : ''}">${rank}</span>
+        ${r.avatar ? `<span class="ava sm">${esc(r.avatar)}</span>` : ''}<div class="grow"><b class="b17">${esc(r.nick)}${r.live ? ' •' : ''}${r.streak >= 2 ? ' 🔥' + r.streak : ''}${r.tag === 'tester' ? ` <span class="tag">${t('tester')}</span>` : ''}${r.tag === 'suspect' ? ` <span class="tag warnt">⚠ ${t('suspect')}</span>` : ''}</b><p class="m13 var">${t('rating_row', r.picks, fnum(r.hours), r.shifts)}</p></div>
         <div class="right"><b class="b20">${zero ? '—' : fnum(r.rate) + '/' + t('h_short')}</b><p class="b13 ${zero ? 'var' : p >= 100 ? 'tgood' : 'tbad'}">${zero ? t('no_shifts') : p + '%'}</p></div></div>`;
     }).join('');
   } catch (e) {
@@ -793,8 +890,11 @@ function settingsHtml() {
   const link = !u ? `<p class="b14 tbad mt">${t('s_link_none')}</p>` : `<p class="b14 tgood mt">${S.url ? t('s_link_own') : t('s_link_auto')}</p>`;
   const notif = ('Notification' in window) && Notification.permission === 'default' && (!isIOS || standalone);
   return `<header><h1>${t('tab_settings')}</h1></header>
-  ${onIOS() ? '' : `<h3>${t('s_theme')}</h3>
+  ${iosLook() || S.theme === 4 ? `<label class="toggle mt"><span class="grow">${t('s_blur')}</span><input type="checkbox" data-bkey="blur" ${S.blur !== false ? 'checked' : ''}><i></i></label><p class="hint mt">${t('s_blur_hint')}</p>` : ''}
+  ${iosLook() ? '' : `<h3>${t('s_theme')}</h3>
   ${['th_dark', 'th_amoled', 'th_light', 'th_color', 'th_glass'].map((l, i) => opt(t(l), S.theme === i, `data-theme="${i}"`)).join('')}`}
+  <h3>${t('s_account')}</h3>
+  ${sheetUrl() ? accountHtml() : ''}
   <h3>${t('s_profile')}</h3>
   ${f('s_nick', 'nick')}${f('s_team', 'team')}${link}${f('s_url', 'url', 'url')}${tg('s_live', 'live')}
   <h3>${t('s_norm')}</h3>
@@ -832,7 +932,8 @@ function settingsHtml() {
   <h3>${t('s_app')}</h3>
   ${tg('s_screen_on', 'screenOn')}
   <a class="btn hi mt" href="https://github.com/${CFG.repo}/releases/latest/download/LPP-Stats.apk">🤖 ${t('w_android_app')}</a>
-  <p class="hint mt2">${esc(t('about', CFG.version + ' (web)'))}</p>`;
+  ${APP_ANDROID ? `<button class="opt mt2" data-act="updCheck">${t('upd_check')}</button>` : ''}
+  <p class="hint mt2">${esc(t('about', NATIVE ? (NATIVE.version ? NATIVE.version() : CFG.version) + ' (Android)' : CFG.version + ' (web)'))}</p>`;
 }
 
 // ------------------------------------------------------------------ dialogs (native prompt/confirm: light & reliable on phones)
@@ -843,9 +944,175 @@ function askNumber(title, value, min, max) {
   return isFinite(n) ? Math.max(min, Math.min(max, n)) : null;
 }
 function askNick() {
+  if (!S.nick && sheetUrl()) { openWelcome('new'); return false; }
   const n = (prompt(t('nick_title') + '\n' + t('nick_msg'), S.nick || '') || '').trim();
   if (n) { S.nick = n.slice(0, 24); saveS(); register(true); flushPending(); }
   return !!S.nick;
+}
+
+// ------------------------------------------------------------------ account: LPP number + password (no phone, no e-mail)
+const ACC = () => load('acc', null);
+const nativeDev = () => { try { return NATIVE && NATIVE.deviceId ? NATIVE.deviceId() : ''; } catch (e) { return ''; } };
+const goodPass = (p) => /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d]{6,32}$/.test(p || '');
+async function accCall(body) {
+  try { return await post(Object.assign({ key: CFG.key, team: S.team || '' }, body)); } catch (e) { return { ok: false, error: e.message || 'net' }; }
+}
+/** Logged in: remember the session, take the nick, merge the history kept on the server. */
+function accApply(r) {
+  save('acc', { acc: r.acc, token: r.token, nick: r.nick, avatar: r.avatar || '' });
+  if (r.nick) { S.nick = r.nick; saveS(); }
+  if (r.data) {
+    try {
+      const h = JSON.parse(r.data), ids = new Set(HIST.map((o) => o.id));
+      if (Array.isArray(h)) { h.forEach((o) => { if (o && o.id && !ids.has(o.id)) HIST.push(o); }); HIST.sort((a, b) => a.startR - b.startR); save('history', HIST); }
+    } catch (e) { /* broken copy: keep what we have */ }
+  }
+  accSaveSoon(); register(true);
+}
+let accSaveT = 0;
+function accSaveSoon() {
+  const a = ACC(); if (!a) return;
+  clearTimeout(accSaveT);
+  accSaveT = setTimeout(() => accCall({ action: 'acc_save', acc: a.acc, token: a.token, data: JSON.stringify(HIST) })
+    .then((r) => { if (r.error === 'auth') { save('acc', null); render(); } }), 2500);
+}
+let renameT = 0;
+function accRenameSoon() {
+  const a = ACC(); if (!a) return;
+  clearTimeout(renameT);
+  renameT = setTimeout(async () => {
+    const r = await accCall({ action: 'acc_rename', acc: a.acc, token: a.token, nick: S.nick });
+    if (r.ok) save('acc', Object.assign(a, { nick: r.nick }));
+    else if (r.error === 'nick taken') { alert(t('acc_nick_taken')); S.nick = a.nick; saveS(); render(); }
+  }, 1200);
+}
+const ACC_ERR = { weak: 'acc_weak', 'nick taken': 'acc_nick_taken', 'not found': 'acc_not_found', wrong: 'acc_wrong', locked: 'acc_locked', code: 'acc_bad_code', nick: 'nick_title' };
+const accErr = (e) => ACC_ERR[e] ? t(ACC_ERR[e]) : /fetch|network|load|net/i.test(e || '') ? t('acc_net') : t('acc_server', e);
+
+// ---- bottom sheet (iOS style)
+function openSheet(html) {
+  let s = $('sheet');
+  if (!s) { s = document.createElement('div'); s.id = 'sheet'; document.body.appendChild(s); }
+  s.innerHTML = `<div class="sh-bg" data-act="sheetClose"></div><div class="sh-card">${html}</div>`;
+  s.hidden = false;
+  requestAnimationFrame(() => s.classList.add('on'));
+  const f = s.querySelector('input'); if (f) setTimeout(() => f.focus(), 250);
+}
+function closeSheet() { const s = $('sheet'); if (!s) return; s.classList.remove('on'); setTimeout(() => { s.hidden = true; s.innerHTML = ''; }, 220); }
+const sheetMsg = (m, good) => { const e = $('shMsg'); if (e) { e.textContent = m; e.className = 'b14 mt ' + (good ? 'tgood' : 'tbad'); } };
+const fld = (id, label, type, val, ph) => `<p class="lbl mt">${label}</p><input class="field" id="${id}" type="${type || 'text'}" value="${esc(val || '')}" placeholder="${esc(ph || '')}" autocomplete="${type === 'password' ? 'current-password' : 'off'}" autocapitalize="off" spellcheck="false">`;
+let welcomeMode = 'new';
+/** First start (and «Войти»): create an account, log in, or use a code from another phone. */
+function openWelcome(mode) {
+  welcomeMode = mode || welcomeMode;
+  const seg = ['new', 'login', 'code'].map((m) => `<button class="chip ${welcomeMode === m ? 'sel' : ''}" data-act="wMode" data-m="${m}">${t('acc_tab_' + m)}</button>`).join('');
+  const body = welcomeMode === 'new'
+    ? fld('wNick', t('s_nick'), 'text', S.nick, t('acc_nick_ph')) + fld('wPass', t('acc_pass'), 'password', '', t('acc_pass_ph')) + `<p class="hint mt">${t('acc_pass_rule')}</p>`
+      + `<button class="btn pri mt2" data-act="wNew">${t('acc_create')}</button>${S.nick ? '' : `<button class="btn hi mt" data-act="wSkip">${t('acc_skip')}</button><p class="hint mt">${t('acc_skip_hint')}</p>`}`
+    : welcomeMode === 'login'
+      ? fld('wLogin', t('acc_login_label'), 'text', '', 'LPP-1234') + fld('wPass', t('acc_pass'), 'password', '') + `<button class="btn pri mt2" data-act="wLogin">${t('acc_login')}</button><p class="hint mt">${t('acc_forgot')}</p>`
+      : fld('wCode', t('acc_code_label'), 'tel', '', '123456') + `<p class="hint mt">${t('acc_code_hint')}</p><button class="btn pri mt2" data-act="wCode">${t('acc_login')}</button>`;
+  openSheet(`<h2>${t('acc_welcome')}</h2><p class="sub">${t('acc_welcome_sub')}</p><div class="row chips mt2">${seg}</div>${body}<p id="shMsg" class="b14 mt"></p>`);
+}
+async function wNew() {
+  const nick = ($('wNick').value || '').trim().slice(0, 24), pass = $('wPass').value || '';
+  if (!nick) return sheetMsg(t('nick_title'));
+  if (!goodPass(pass)) return sheetMsg(t('acc_weak'));
+  sheetMsg(t('loading'), true);
+  const r = await accCall({ action: 'acc_new', nick, pass, device: deviceId(), dev: nativeDev() });
+  if (!r.ok) return sheetMsg(accErr(r.error));
+  accApply(r); closeSheet(); render();
+  setTimeout(() => alert(t('acc_created', r.acc)), 250);
+}
+async function wLogin() {
+  const login = ($('wLogin').value || '').trim(), pass = $('wPass').value || '';
+  if (!login || !pass) return sheetMsg(t('acc_fill'));
+  sheetMsg(t('loading'), true);
+  const r = await accCall({ action: 'acc_login', login, pass, dev: nativeDev() });
+  if (!r.ok) return sheetMsg(r.error === 'wrong' ? t('acc_wrong_left', r.left) : accErr(r.error));
+  accApply(r); closeSheet(); render();
+}
+async function wCode() {
+  const code = ($('wCode').value || '').replace(/\D/g, '');
+  if (code.length !== 6) return sheetMsg(t('acc_bad_code'));
+  sheetMsg(t('loading'), true);
+  const r = await accCall({ action: 'acc_bycode', code, dev: nativeDev() });
+  if (!r.ok) return sheetMsg(accErr(r.error));
+  accApply(r); closeSheet(); render();
+}
+function wSkip() {
+  const nick = ($('wNick').value || '').trim().slice(0, 24) || t('guest') + '-' + (1000 + Math.floor(Math.random() * 9000));
+  S.nick = nick; saveS(); register(true); flushPending(); closeSheet(); render();
+}
+async function accShowCode() {
+  const a = ACC(); if (!a) return;
+  const r = await accCall({ action: 'acc_code', acc: a.acc, token: a.token });
+  if (!r.ok) return alert(accErr(r.error));
+  openSheet(`<h2>${t('acc_code_title')}</h2><p class="sub">${t('acc_code_show_hint')}</p><p class="code">${r.code.replace(/(\d{3})(\d{3})/, '$1 $2')}</p><button class="btn hi mt2" data-act="sheetClose">${t('ok')}</button>`);
+}
+function accPassSheet() {
+  openSheet(`<h2>${t('acc_change_pass')}</h2>${fld('wPass', t('acc_new_pass'), 'password', '')}<p class="hint mt">${t('acc_pass_rule')}</p><button class="btn pri mt2" data-act="wPassSave">${t('save')}</button><p id="shMsg" class="b14 mt"></p>`);
+}
+async function wPassSave() {
+  const a = ACC(), pass = $('wPass').value || '';
+  if (!goodPass(pass)) return sheetMsg(t('acc_weak'));
+  const r = await accCall({ action: 'acc_pass', acc: a.acc, token: a.token, pass });
+  if (!r.ok) return sheetMsg(accErr(r.error));
+  sheetMsg(t('acc_pass_saved'), true); setTimeout(closeSheet, 900);
+}
+const AVATARS = ['😎', '🦊', '🐺', '🐻', '🐼', '🐯', '🦁', '🐸', '🐵', '🦄', '🐙', '🦖', '🚀', '⚡', '🔥', '💪', '🎯', '🏆', '👑', '🤖', '👽', '🐱', '🐶', '🍕'];
+function avatarSheet() {
+  const a = ACC();
+  openSheet(`<h2>${t('acc_avatar')}</h2><div class="avgrid mt2">${AVATARS.map((x) => `<button class="avopt ${a && a.avatar === x ? 'sel' : ''}" data-act="avPick" data-v="${x}">${x}</button>`).join('')}</div>`);
+}
+async function avPick(v) {
+  const a = ACC(); if (!a) return;
+  save('acc', Object.assign(a, { avatar: v })); closeSheet(); render();
+  accCall({ action: 'acc_avatar', acc: a.acc, token: a.token, avatar: v });
+}
+function accLogout() {
+  const a = ACC(); if (!a || !confirm(t('acc_logout_q'))) return;
+  accCall({ action: 'acc_logout', acc: a.acc, token: a.token });
+  save('acc', null); render();
+}
+const avatarOf = (o) => o && o.avatar ? esc(o.avatar) : esc(String((o && o.nick) || '?').trim().charAt(0).toUpperCase() || '?');
+/** Profile: anyone in the rating (tap a row) or yourself. */
+async function openProfile(acc, nick) {
+  openSheet(`<p class="hint center mt2">${t('loading')}</p>`);
+  try {
+    const u = sheetUrl() + (sheetUrl().includes('?') ? '&' : '?') + 'action=profile&key=' + encodeURIComponent(CFG.key) + '&acc=' + encodeURIComponent(acc || '') + '&nick=' + encodeURIComponent(nick || '');
+    const j = await (await fetch(u, { redirect: 'follow' })).json();
+    if (!j.ok) throw new Error(j.error || 'error');
+    const s = j.stats || {}, m = s.medals || [0, 0, 0, 0, 0];
+    const since = s.since ? new Date(s.since).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }) : '—';
+    const mine = ACC() && j.acc && ACC().acc === j.acc;
+    openSheet(`<div class="pf"><div class="ava big">${avatarOf(j)}</div><h2>${esc(j.nick)}</h2>${j.acc ? `<p class="sub">${esc(j.acc)}</p>` : ''}</div>
+      <div class="medals mt2">${['🥇', '🥈', '🥉', '4', '5'].map((x, i) => `<div class="md"><b>${i < 3 ? x : `<span class="pos">${x}</span>`}</b><span>${m[i] || 0}</span></div>`).join('')}</div>
+      <p class="hint center">${t('pf_medals_hint')}</p>
+      <div class="grid3 mt2"><div><b>${s.shifts || 0}</b><p>${t('st_shifts')}</p></div><div><b>${s.picks || 0}</b><p>${t('st_picks')}</p></div><div><b>${s.best || 0}%</b><p>${t('pf_best')}</p></div></div>
+      <p class="hint center mt">${t('pf_since', since)} · ${t('pf_hours', s.hours || 0)}</p>
+      ${mine ? `<button class="btn hi mt2" data-act="avatar">${t('acc_avatar')}</button>` : ''}<button class="btn hi mt" data-act="sheetClose">${t('ok')}</button>`);
+  } catch (e) {
+    openSheet(`<p class="b14 tbad mt2">${t('net_error', e.message || e)}</p><button class="btn hi mt2" data-act="sheetClose">${t('ok')}</button>`);
+  }
+}
+function accountHtml() {
+  const a = ACC();
+  if (!a) return `<div class="card mt"><b class="b16">${t('acc_none_title')}</b><p class="hint mt">${t('acc_none_text')}</p>
+    <div class="row gap mt"><button class="btn pri grow" data-act="accNew">${t('acc_create')}</button><button class="btn hi grow" data-act="accLogin">${t('acc_login')}</button></div></div>`;
+  return `<div class="card mt accc" data-act="myProfile"><div class="ava">${avatarOf(a)}</div><div class="grow"><b class="b17">${esc(a.nick || S.nick)}</b><p class="m13 var">${esc(a.acc)} · ${t('acc_profile')}</p></div><span class="chev">›</span></div>
+    <button class="opt" data-act="copyAcc">${t('acc_copy', a.acc)}</button><button class="opt" data-act="avatar">${t('acc_avatar')}</button>
+    <button class="opt" data-act="accCode">${t('acc_code_title')}</button><button class="opt" data-act="accPass">${t('acc_change_pass')}</button><button class="opt tbad" data-act="accLogout">${t('acc_logout')}</button>`;
+}
+/** Android beta: the same phone is recognised — log in by itself after a reinstall. */
+async function accAutoDevice() {
+  if (ACC() || !sheetUrl()) return;
+  if (nativeDev()) {
+    const r = await accCall({ action: 'acc_dev', dev: nativeDev() });
+    if (r.ok && (!S.nick || S.nick.toLowerCase() === String(r.nick).toLowerCase())) { accApply(r); render(); return; }
+  }
+  // once after the update: offer to make an account under the same nick (old shifts come along)
+  if (S.nick && !load('accAsked', false) && !document.querySelector('#sheet.on')) { save('accAsked', true); openWelcome('new'); }
 }
 
 // ------------------------------------------------------------------ events
@@ -862,6 +1129,25 @@ document.addEventListener('click', (e) => {
   if (d.round) { S.round = +d.round; saveS(); return render(); }
   if (d.day) { const a = String(S.remindDays).padEnd(7, '0').split(''); a[+d.day] = a[+d.day] === '1' ? '0' : '1'; S.remindDays = a.join(''); saveS(); pushRemind(); return render(); }
   switch (d.act) {
+    case 'sheetClose': return closeSheet();
+    case 'updGo': if (!updBusy) { updBusy = true; sheetMsg(t('loading'), true); try { NATIVE.installUpdate(); } catch (e) { updBusy = false; } } return;
+    case 'updCheck': return checkApkUpdate(true);
+    case 'wMode': return openWelcome(d.m);
+    case 'wNew': return wNew();
+    case 'wLogin': return wLogin();
+    case 'wCode': return wCode();
+    case 'wSkip': return wSkip();
+    case 'wPassSave': return wPassSave();
+    case 'accNew': return openWelcome('new');
+    case 'accLogin': return openWelcome('login');
+    case 'accCode': return accShowCode();
+    case 'accPass': return accPassSheet();
+    case 'accLogout': return accLogout();
+    case 'avatar': return avatarSheet();
+    case 'avPick': return avPick(d.v);
+    case 'myProfile': { const a = ACC(); return openProfile(a && a.acc, S.nick); }
+    case 'profile': return openProfile(d.acc, d.nick);
+    case 'copyAcc': { const a = ACC(); if (a && navigator.clipboard) navigator.clipboard.writeText(a.acc).then(() => alert(t('acc_copied')), () => {}); return; }
     case 'start':
       if (!S.nick && !askNick()) return;
       if ('Notification' in window && Notification.permission === 'default' && !isIOS) Notification.requestPermission();
@@ -948,30 +1234,33 @@ document.addEventListener('input', (e) => {
   if (el.dataset.key) {
     const k = el.dataset.key;
     if (k === 'nick' && !el.value.trim()) return; // the nick can't be erased
+    if (k === 'nick') accRenameSoon();
     S[k] = typeof DEF[k] === 'number' ? num(el.value, k === 'rate' || k === 'nightBonus' ? 0 : DEF[k]) : el.value.trim();
     saveS();
     if (k === 'remindTime' || k === 'remindBefore') pushRemindSoon();
-  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); if (el.dataset.bkey === 'remindOn') { pushRemind(); render(); } if (el.dataset.bkey === 'autoEnd') pushEndRem(); }
+  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); if (el.dataset.bkey === 'remindOn') { pushRemind(); render(); } if (el.dataset.bkey === 'autoEnd') pushEndRem(); if (el.dataset.bkey === 'blur') applyTheme(); }
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { if (!checkAutoEnd()) askStale(); update(); applyWake(); flushPending(); syncLive(false); }
+  if (document.visibilityState === 'visible') { takeNativePicks(); if (!checkAutoEnd()) askStale(); update(); applyWake(); flushPending(); syncLive(false); }
   else if (SH) syncLive(true); // iOS stops the page right after this: send the progress now
 });
 
 // ------------------------------------------------------------------ boot
 applyTheme();
 render();
+takeNativePicks(); nativeShift(); applyWake();
 if (!checkAutoEnd()) askStale();
 setTimeout(whatsNew, 600);
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if (!S.nick) restoreFromMirror().then((ok) => { if (ok) location.reload(); });
 else MIRROR.forEach((k) => { const v = load(k, null); if (v != null) mirror(k, v); }); // keep the copy fresh
 // the alarm keeps ticking; the screen is only redrawn while it is visible (saves battery)
-setInterval(() => { const now = Date.now(); alarm.tick(now); if (SH && now >= autoEndAt(SH)) checkAutoEnd(); if (!document.hidden) update(); }, 1000);
+setInterval(() => { const now = Date.now(); alarm.tick(now); if (NATIVE) { takeNativePicks(); if (now - nativeShiftAt > 30000) nativeShift(); } if (SH && now >= autoEndAt(SH)) checkAutoEnd(); if (!document.hidden) update(); }, 1000);
 loadConfig().then(() => { register(false); pushRefresh(); pushRemind(); });
 if (!S.nick) setTimeout(() => { if (askNick()) render(); }, 400);
+else setTimeout(accAutoDevice, 1500);
 // Self-update: if the site has a newer version than this page, reload once (iOS keeps home-screen apps alive for days).
-const newer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+function newer(a, b) { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; }
 function whatsNew() {
   const seen = load('seenVer', '');
   if (seen === CFG.version) return;
@@ -980,15 +1269,57 @@ function whatsNew() {
   alert(t('whats_new_title', CFG.version) + '\n\n' + t('whats_new_text'));
 }
 function checkWebUpdate() {
+  if (NATIVE) return;
   fetch('release/version.json?t=' + Date.now(), { cache: 'no-store' }).then((r) => r.json()).then((j) => {
     const v = j && j.versionName;
     if (!v || !newer(v, CFG.version) || sessionStorage.getItem('lpp_reloaded') === v) return;
-    if (SH) return; // never reload in the middle of a shift: picked up after «Закончить смену»
+    const urgent = rc().minWeb && newer(String(rc().minWeb), CFG.version); // urgent: reload even during a shift (it is kept)
+    if (SH && !urgent) return; // never reload in the middle of a shift: picked up after «Закончить смену»
     sessionStorage.setItem('lpp_reloaded', v);
     navigator.serviceWorker && navigator.serviceWorker.getRegistration().then((r) => r && r.update()).catch(() => {});
     setTimeout(() => location.reload(), 600);
   }).catch(() => {});
 }
 checkWebUpdate();
+
+// ------------------------------------------------------------------ Android app update (2.0+: the page asks Android)
+const APP_ANDROID = !!(NATIVE && NATIVE.checkUpdate && !NATIVE.isBeta());
+let updInfo = null, updAsked = 0, updBusy = false;
+const updUrgent = () => { try { return Number(rc().minVersion) > Number(NATIVE.versionCode()); } catch (e) { return false; } };
+function checkApkUpdate(manual) {
+  if (!APP_ANDROID || updBusy) return;
+  if (!manual && Date.now() - updAsked < 30 * MIN && !updUrgent()) return;
+  updAsked = Date.now(); updManual = !!manual;
+  try { NATIVE.checkUpdate(); } catch (e) { /* old bridge */ }
+}
+let updManual = false;
+window.lppUpdInfo = (info) => {
+  updInfo = info;
+  if (!info) { if (updManual) alert(t('upd_latest', CFG.version)); return; }
+  const urgent = updUrgent();
+  if (SH && !urgent && !updManual) return; // not in the middle of a shift: offered after «Закончить смену»
+  showUpdate();
+};
+function showUpdate() {
+  if (!updInfo) return;
+  const urgent = updUrgent();
+  openSheet(`<h2>${t(urgent ? 'upd_urgent_title' : 'upd_title', esc(updInfo.versionName || ''))}</h2>
+    <p class="sub">${urgent ? t('upd_urgent_text') : esc(updInfo.notes || t('upd_text'))}</p>
+    ${SH ? `<p class="hint mt">${t('upd_shift_safe')}</p>` : ''}
+    <button class="btn pri mt2" data-act="updGo" id="updBtn">${t('upd_install')}</button>
+    ${urgent && !SH ? '' : `<button class="btn hi mt" data-act="sheetClose">${t(SH ? 'upd_after_shift_btn' : 'upd_later')}</button>`}
+    <p id="shMsg" class="b14 mt"></p>`);
+  if (urgent && !SH) { const bg = document.querySelector('#sheet .sh-bg'); if (bg) bg.removeAttribute('data-act'); }
+}
+window.lppUpdProgress = (pct, err, fin) => {
+  const b = $('updBtn');
+  if (err) { updBusy = false; if (b) b.disabled = false; return sheetMsg(t('upd_failed', err)); }
+  if (b) { b.disabled = true; b.textContent = fin ? t('upd_confirm') : pct + '%'; }
+  if (fin) updBusy = false;
+};
+if (APP_ANDROID) {
+  setTimeout(() => checkApkUpdate(false), 2500);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkApkUpdate(false); });
+}
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkWebUpdate(); });
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || /^(127\.0\.0\.1|localhost)$/.test(location.hostname))) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (!NATIVE && 'serviceWorker' in navigator && (location.protocol === 'https:' || /^(127\.0\.0\.1|localhost)$/.test(location.hostname))) navigator.serviceWorker.register('sw.js').catch(() => {});

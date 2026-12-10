@@ -18,7 +18,10 @@
 --good:#9CD5A1;--goodC:#00531E;--bad:#FFB4AB;--badC:#93000A;--onBadC:#FFDAD6;--warn:#FFB960;--warnC:#693C00;--onWarnC:#FFDDB8;
 --safeB:env(safe-area-inset-bottom,0px);--safeT:env(safe-area-inset-top,0px)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-weight:500;overscroll-behavior:none}
+@font-face{font-family:InterLPP;font-style:normal;font-display:swap;font-weight:100 900;src:url(fonts/inter-cyrillic-wght-normal.woff2) format('woff2-variations');unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:InterLPP;font-style:normal;font-display:swap;font-weight:100 900;src:url(fonts/inter-latin-ext-wght-normal.woff2) format('woff2-variations');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:InterLPP;font-style:normal;font-display:swap;font-weight:100 900;src:url(fonts/inter-latin-wght-normal.woff2) format('woff2-variations');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,InterLPP,system-ui,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;font-weight:500;overscroll-behavior:none}
 body{display:flex;flex-direction:column;height:100dvh;max-width:560px;margin:0 auto}
 main{flex:1;overflow-y:auto;padding:calc(14px + var(--safeT)) 16px 24px;-webkit-overflow-scrolling:touch}
 h1{font-size:26px;font-weight:800;margin:0;letter-spacing:-.3px}
@@ -125,14 +128,141 @@ html.glass nav .tab.sel{background:rgba(255,255,255,.16);box-shadow:inset 0 1px 
 html.glass #clicker{background:transparent}
 html.glass .chip.sel,html.glass .opt.sel{background:rgba(255,255,255,.88);color:#000;border-color:rgba(255,255,255,.9)}
 html.glass .btn.pri,html.glass #plus{box-shadow:inset 0 -2px 0 rgba(0,0,0,.12),0 8px 24px rgba(255,255,255,.18)}
+
+/* soft glass: no drawn frame — light along the top edge fading out, a specular spot, slowly drifting light behind */
+html.glass .card,html.glass nav{position:relative;border-color:transparent}
+html.glass .card::after,html.glass nav::after{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;background:linear-gradient(180deg,rgba(255,255,255,.5),rgba(255,255,255,.08) 35%,rgba(255,255,255,0) 70%,rgba(255,255,255,.1));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+html.glass .card::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:radial-gradient(90% 55% at 12% 0%,rgba(255,255,255,.14),transparent 60%)}
+html.glass .card>*{position:relative}
+html.glass .btn.tonal,html.glass .btn.hi,html.glass .pill,html.glass .opt,html.glass .field,html.glass .chip{border-color:rgba(255,255,255,.08)}
+html.glass body::before{content:"";position:fixed;inset:-25%;z-index:-1;pointer-events:none;background:radial-gradient(35% 25% at 25% 20%,rgba(255,255,255,.16),transparent 70%),radial-gradient(30% 22% at 80% 60%,rgba(255,255,255,.11),transparent 70%);animation:drift 38s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate3d(6%,-5%,0) scale(1.08)}}
+html.glass.noblur .card,html.glass.noblur nav,html.glass.noblur .btn.tonal,html.glass.noblur .btn.hi,html.glass.noblur .pill,html.glass.noblur .opt,html.glass.noblur .field,html.glass.noblur .chip{-webkit-backdrop-filter:none;backdrop-filter:none;background-color:rgba(28,28,28,.82)}
+html.glass.noblur body::before{animation:none}
+@media (prefers-reduced-motion:reduce){html.glass body::before{animation:none}}
+
+/* ---- iOS look (glass theme): large titles, grouped lists, segmented control, Activity rings, capsule controls ---- */
+.ring{display:none}
+html.glass h1{font-size:34px;font-weight:700;letter-spacing:.2px;line-height:1.1}
+html.inter h1,html.inter .big,html.inter .idle{letter-spacing:-.02em}html.inter body{font-feature-settings:'cv11','ss03'}
+html.glass header{padding:10px 4px 6px}html.glass .sub{font-size:15px;color:var(--textVar);font-weight:500}
+html.glass h3{font-size:13px;font-weight:500;color:var(--textVar);text-transform:uppercase;letter-spacing:.4px;margin:28px 16px 7px}
+html.glass .card{border-radius:26px}
+html.glass .lbl{font-size:13px;font-weight:600;letter-spacing:.1px}
+html.glass .ring{display:block;position:absolute;top:16px;right:16px;width:96px;height:96px;z-index:1}
+html.glass .ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+html.glass .ring circle{fill:none;stroke-width:10;stroke-linecap:round}
+html.glass .ring .rt{stroke:rgba(255,255,255,.1)}html.glass .ring .rp{stroke:#fff;transition:stroke-dashoffset .6s}html.glass .ring .rn{stroke:rgba(255,255,255,.55);transition:stroke-dashoffset .6s}
+html.glass .ring .rc{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
+html.glass .ring b{font-size:17px;font-weight:700}html.glass .ring small{font-size:12px;font-weight:700;margin-top:3px}
+html.glass #vDiff{display:none}html.glass .card.pc .tgt{padding-right:4px}
+html.glass .card.pc > .lbl,html.glass .card.pc > .row.bottom{max-width:calc(100% - 104px)}
+/* segmented control */
+html.glass .row.chips{background:rgba(118,118,128,.24);border-radius:99px;padding:3px;gap:0;border:0}
+html.glass .chips .chip{border:0;background:transparent;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;border-radius:99px;padding:8px 4px;font-size:14px;font-weight:600}
+html.glass .chips .chip.sel{background:rgba(255,255,255,.24);color:#fff;box-shadow:0 3px 8px rgba(0,0,0,.25),inset 0 .5px 0 rgba(255,255,255,.35)}
+/* grouped list rows */
+html.glass .opt,html.glass .toggle{border-radius:0;margin-top:0;min-height:48px;box-shadow:none;border:0;border-top:.5px solid rgba(255,255,255,.1)}
+html.glass :is(.opt,.toggle):not(:is(.opt,.toggle) + :is(.opt,.toggle)){border-top-left-radius:14px;border-top-right-radius:14px;border-top:0;margin-top:8px}
+html.glass :is(.opt,.toggle):not(:has(+ :is(.opt,.toggle))){border-bottom-left-radius:14px;border-bottom-right-radius:14px}
+html.glass .opt.sel{background:rgba(255,255,255,.07);color:#fff;font-weight:500}
+html.glass .opt.sel::after{content:"✓";float:right;font-weight:700;color:#fff}
+/* iOS switch */
+html.glass .toggle i{width:51px;height:31px;background:rgba(120,120,128,.36)}
+html.glass .toggle i::after{width:27px;height:27px;top:2px;left:2px;background:#fff;box-shadow:0 3px 8px rgba(0,0,0,.25)}
+html.glass .toggle input:checked + i{background:#30D158}
+html.glass .toggle input:checked + i::after{left:22px;background:#fff}
+/* tab bar */
+html.glass .tab{font-size:10.5px;font-weight:600;gap:3px;padding:6px 0 5px}
+html.glass .tab .ico{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;display:block}
+html.glass nav .tab.sel{color:#fff}html.glass nav .tab.sel .ico{stroke-width:2.2}
+/* capsule controls */
+html.glass #clicker button{border-radius:99px}
+html.glass .btn{border-radius:99px}
+html.glass .pill{font-weight:600}
+html.glass .row h1.center{font-size:22px;font-weight:700}
+
+html.glass .btn.danger{background:linear-gradient(180deg,rgba(255,90,80,.30),rgba(255,90,80,.14));color:#FFD9D6;border:0;-webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 -1px 0 rgba(255,255,255,.06),0 10px 30px rgba(0,0,0,.35)}
+html.glass .btn.pri.big{box-shadow:inset 0 1px 0 rgba(255,255,255,.9),inset 0 -2px 0 rgba(0,0,0,.12),0 10px 34px rgba(255,255,255,.22)}
+html.glass.noblur .btn.danger{-webkit-backdrop-filter:none;backdrop-filter:none}
+
+/* glass +1 / −1 */
+html.glass #minus{background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.05));color:#fff;-webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%);box-shadow:inset 0 1px 0 rgba(255,255,255,.4),inset 0 -1px 0 rgba(255,255,255,.06),0 10px 30px rgba(0,0,0,.4)}
+html.glass #plus{background:linear-gradient(180deg,rgba(255,255,255,.96),rgba(255,255,255,.78));color:#000;-webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%);box-shadow:inset 0 1px 0 #fff,inset 0 -2px 3px rgba(0,0,0,.12),0 12px 34px rgba(255,255,255,.2)}
+html.glass.noblur #minus,html.glass.noblur #plus{-webkit-backdrop-filter:none;backdrop-filter:none}
+
+/* line icons in buttons (same style as the tab bar) */
+.i{width:1.15em;height:1.15em;vertical-align:-.2em;margin-right:.4em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.i.f{fill:currentColor;stroke:none}
+.pill .i{margin:0 0 0 .35em;width:1em;height:1em}
+.trash{color:var(--textVar)}.trash .i{margin:0;width:20px;height:20px}
+/* proportions that follow the screen width: nothing crowds on a 360 px phone */
+html.glass h1{font-size:clamp(25px,7.6vw,34px)}
+html.glass .row.head{gap:6px 10px;flex-wrap:wrap}html.glass .row.head h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0}
+.huge{font-size:clamp(50px,16vw,64px)}
+.idle{font-size:clamp(36px,11vw,44px)}
+html.glass .ring{width:clamp(76px,22vw,96px);height:clamp(76px,22vw,96px)}
+html.glass .card.pc > .lbl,html.glass .card.pc > .row.bottom{max-width:calc(100% - clamp(76px,22vw,96px) - 8px)}
+html.glass .card.pc .tgt{font-size:clamp(14px,4.2vw,17px);line-height:1.2}
+#bPause{flex:none;white-space:nowrap;padding:10px 14px;font-size:15px;margin-left:10px}
+#bProc,#bMute{font-size:13.5px;padding:11px 6px;display:flex;align-items:center;justify-content:center}
+#bProc .i,#bMute .i{width:16px;height:16px;margin-right:6px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:0}
+.btn.big .i{width:.95em;height:.95em}
+
+/* lighter GPU: small controls sit on an already blurred card — a second blur adds nothing but cost */
+html.glass :is(.btn.tonal,.btn.hi,.pill,.opt,.field,.chip,.toggle){-webkit-backdrop-filter:none;backdrop-filter:none}
+
+/* iOS-style dock: the page scrolls under the floating ±1 and tab bar; the bottom edge fades and blurs it away */
+html.glass body{position:relative}
+html.glass main{padding-bottom:calc(var(--dockH,200px) + 18px)}
+html.glass #clicker{position:absolute;left:0;right:0;bottom:var(--navH,96px);z-index:3}
+html.glass nav{position:absolute;left:0;right:0;bottom:0;z-index:3}
+html.glass body::after{content:"";position:absolute;left:0;right:0;bottom:0;height:calc(var(--dockH,200px) + 28px);z-index:2;pointer-events:none;
+  background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.55) 38%,rgba(0,0,0,.82));
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+  -webkit-mask-image:linear-gradient(180deg,transparent,#000 34%);mask-image:linear-gradient(180deg,transparent,#000 34%)}
+html.glass.noblur body::after{-webkit-backdrop-filter:none;backdrop-filter:none}
+
+/* tab bar: the selected capsule is concentric with the bar (bar radius − inner padding), so it never reaches the edge */
+html.glass nav{padding:7px;gap:4px;border-radius:34px}
+html.glass .tab{border-radius:27px;padding:6px 0 5px}
+
+#sheet{position:fixed;inset:0;z-index:60}
+#sheet .sh-bg{position:absolute;inset:0;background:rgba(0,0,0,.45);opacity:0;transition:opacity .22s}
+#sheet .sh-card{position:absolute;left:0;right:0;bottom:0;max-height:88vh;overflow:auto;background:var(--bg);border-radius:28px 28px 0 0;padding:22px 18px calc(22px + var(--safeB,env(safe-area-inset-bottom)));transform:translateY(100%);transition:transform .26s cubic-bezier(.2,.9,.3,1);box-shadow:0 -10px 40px rgba(0,0,0,.4)}
+#sheet.on .sh-bg{opacity:1}#sheet.on .sh-card{transform:none}
+#sheet .btn{width:100%;display:block}
+#sheet h2{margin:0;font-size:24px;font-weight:800}#sheet .sub{margin:6px 0 0;color:var(--textVar);font-size:14px;line-height:1.4}
+html.glass #sheet .sh-card{background:rgba(28,28,32,.72);-webkit-backdrop-filter:blur(40px) saturate(180%);backdrop-filter:blur(40px) saturate(180%);border-top:1px solid rgba(255,255,255,.16)}
+html.glass.noblur #sheet .sh-card{background:#1c1c20}
+.mt2{margin-top:16px}.center{text-align:center}
+.ava{width:44px;height:44px;flex:none;border-radius:50%;display:grid;place-items:center;font-size:24px;font-weight:800;background:var(--surface);border:1px solid var(--stroke);margin-right:12px}
+.ava.sm{width:30px;height:30px;font-size:17px;margin-right:8px}
+.ava.big{width:84px;height:84px;font-size:46px;margin:0 auto 10px}
+.accc{display:flex;align-items:center;cursor:pointer}.chev{font-size:26px;color:var(--textVar)}
+.pf{text-align:center}
+.medals{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.md{display:flex;flex-direction:column;align-items:center;gap:2px;background:var(--surface);border:1px solid var(--stroke);border-radius:16px;padding:10px 0}
+.md b{font-size:24px;line-height:1}.md span{font-weight:800;font-size:17px}
+.md .pos{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;border:1.5px solid var(--textVar);font-size:14px;color:var(--textVar)}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
+.grid3>div{background:var(--surface);border:1px solid var(--stroke);border-radius:16px;padding:12px 4px}
+.grid3 b{font-size:20px}.grid3 p{margin:2px 0 0;font-size:12px;color:var(--textVar)}
+.avgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+.avopt{aspect-ratio:1;border-radius:16px;font-size:28px;background:var(--surface);border:1px solid var(--stroke)}
+.avopt.sel{border:2px solid var(--primary)}
+.code{font-size:44px;font-weight:800;letter-spacing:4px;text-align:center;margin:18px 0 0;font-variant-numeric:tabular-nums}
+.rrow{cursor:pointer}
+html.glass .md,html.glass .grid3>div,html.glass .avopt,html.glass .ava{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.12)}
 </style>
 </head>
 <body>
 <main id="main"></main>
 <div id="clicker" hidden><button id="minus" aria-label="-1">−1</button><button id="plus" aria-label="+1">+1</button></div>
 <nav id="nav"></nav>
-<script src="config.js?v=1.8.2"></script>
-<script src="i18n.js?v=1.8.2"></script>
-<script src="app.js?v=1.8.2"></script>
+<script src="config.js?v=2.0"></script>
+<script src="i18n.js?v=2.0"></script>
+<script src="app.js?v=2.0"></script>
 </body>
 </html>

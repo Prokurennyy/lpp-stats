@@ -1,6 +1,6 @@
 {
- "versionCode": 20,
- "versionName": "1.8.2",
+ "versionCode": 21,
+ "versionName": "2.0",
  "apk": "LPP-Stats.apk",
- "notes": "Новый стиль «Стекло» (Liquid Glass): на iPhone включён сам, на Android — в Настройках → Тема. Исправлена кнопка 🔕 на iPhone."
+ "notes": "Новый интерфейс как на iPhone, аккаунты LPP (номер + пароль), профиль с медалями. Смены и история переносятся сами."
 }
