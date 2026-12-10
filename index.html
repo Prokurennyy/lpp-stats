@@ -270,14 +270,22 @@ html.glass .grid4>div{background:rgba(255,255,255,.07);border-color:rgba(255,255
 .qgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .qgrid>div{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:14px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);font-size:12px;line-height:1.25;color:var(--textVar)}
 .qgrid>div b{font-size:18px;color:var(--text);min-width:22px;text-align:center}.qgrid>div.none{opacity:.45}
+.boss .row.gap{align-items:center;gap:14px}
+.bossimg{width:58px;height:58px;flex:none;border-radius:18px;display:grid;place-items:center;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);color:var(--text)}
+.bossimg svg{width:42px;height:42px}.bossimg .eye{animation:bEye 3.2s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+@keyframes bEye{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.1)}}
+.bossimg.dead{opacity:.45}.bossimg.dead .eye{animation:none}
+.hpbar{height:12px;border-radius:6px;background:rgba(255,255,255,.08);overflow:hidden}
+.hpbar i{display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,#ff5a5a,#ff8a5a);transition:width .6s}
+.bmed{font-size:24px;width:30px;text-align:center}.gold{font-weight:800;font-size:15px;color:#ffd24a;white-space:nowrap}
 </style>
 </head>
 <body>
 <main id="main"></main>
 <div id="clicker" hidden><button id="minus" aria-label="-1">−1</button><button id="plus" aria-label="+1">+1</button></div>
 <nav id="nav"></nav>
-<script src="config.js?v=2.2"></script>
-<script src="i18n.js?v=2.2"></script>
-<script src="app.js?v=2.2"></script>
+<script src="config.js?v=2.3"></script>
+<script src="i18n.js?v=2.3"></script>
+<script src="app.js?v=2.3"></script>
 </body>
 </html>

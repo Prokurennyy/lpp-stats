@@ -1224,9 +1224,13 @@ function funRatingHtml(j) {
   const goal = Number((rc().marathon || {}).goal) || 0, m = j.month || {};
   let h = '';
   if (goal && m.picks != null) {
-    const pr = Math.min(1, m.picks / goal);
-    h += `<div class="card mt"><div class="row"><b class="grow b16">${esc((rc().marathon || {}).title || t('mar_title'))}</b><b class="b16">${Math.round(pr * 100)}%</b></div>
-      <div class="bar mt"><i style="width:${(pr * 100).toFixed(1)}%"></i></div><p class="m13 var mt">${t('mar_line', fmtInt(m.picks), fmtInt(goal), m.people || 0)}</p></div>`;
+    const mar = rc().marathon || {}, hp = Math.max(0, goal - m.picks), pr = Math.min(1, m.picks / goal), prizes = mar.prizes || [50, 25, 25];
+    const top = (m.top || []).map((x, i) => `<div class="drow"><span class="bmed">${['🥇', '🥈', '🥉'][i]}</span><span class="grow"><b>${esc(x.avatar ? x.avatar + ' ' : '')}${esc(x.nick)}</b><br><span class="m13 var">${t('boss_dmg', fmtInt(x.picks))}</span></span><span class="gold">${prizes[i] || 0} 🪙</span></div>`).join('');
+    h += `<div class="card mt boss"><div class="row gap"><div class="bossimg ${hp ? '' : 'dead'}">${BOSS_SVG}</div><div class="grow"><b class="b17">${esc(mar.title || t('boss_title'))}</b>
+      <p class="m13 var">${hp ? t('boss_hp', fmtInt(hp), fmtInt(goal)) : t('boss_dead')}</p></div></div>
+      <div class="hpbar mt"><i style="width:${((1 - pr) * 100).toFixed(1)}%"></i></div>
+      <p class="m13 var mt">${t('boss_line', fmtInt(m.picks), m.people || 0)}</p>
+      ${top ? `<p class="lbl mt2">${t('boss_top')}</p>${top}` : ''}</div>`;
   }
   const d = j.duels || [];
   if (d.length) {
@@ -1237,6 +1241,8 @@ function funRatingHtml(j) {
   }
   return h;
 }
+// the boss: a simple robot drawn here (line art, fits the black-and-white look)
+const BOSS_SVG = '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M32 6v7"/><circle cx="32" cy="5" r="2.2" fill="currentColor"/><rect x="14" y="13" width="36" height="28" rx="9"/><circle cx="24.5" cy="26" r="4.2" class="eye"/><circle cx="39.5" cy="26" r="4.2" class="eye"/><path d="M24 34.5h16"/><path d="M27.5 34.5v3M32 34.5v3M36.5 34.5v3"/><path d="M9 22v10M55 22v10"/><path d="M22 41v5h20v-5"/><rect x="18" y="46" width="28" height="12" rx="5"/><path d="M27 52h10"/></svg>';
 const fmtInt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 function profileFunHtml(s, j) {
   const q = s.quests || [], d = s.duels || [0, 0, 0], tot = q.reduce((a, b) => a + (b || 0), 0);
