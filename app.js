@@ -108,14 +108,19 @@ const saveS = () => save('settings', S);
 const NATIVE = (typeof window !== 'undefined' && window.LPPNative) || null;
 const saveSh = () => { save('shift', SH); nativeShift(); };
 let nativeShiftAt = 0;
+// declared early: endShift() uses them, and a forgotten shift is closed right at start-up
+const APP_ANDROID = !!(NATIVE && NATIVE.checkUpdate && !NATIVE.isBeta());
+let updInfo = null, updAsked = 0, updBusy = false;
 function nativeShift() {
   if (!NATIVE) return;
   nativeShiftAt = Date.now();
   try {
     if (!SH) return NATIVE.shift(JSON.stringify({ active: false }));
     const now = Date.now(), w = workMs(now, SH), norm = normFor(w, num(S.norm, 22));
+    // a ready "closed shift" row: Android sends it itself at the auto-end time if the app is asleep then
+    const fin = autoEndOn() && sheetUrl() && S.nick ? { at: autoEndAt(SH), url: sheetUrl(), body: payload(snapshot(autoEndBase(SH), true), false) } : null;
     NATIVE.shift(JSON.stringify({ active: true, picks: picksCount(SH), target: shiftTarget(SH.plannedH, procMs(SH, now)), vol: true,
-      idleMs: Math.max(1, num(S.idle, 5)) * MIN, warnMs: num(S.warn, 60) * 1000, line: t('norm_now', norm) }));
+      idleMs: Math.max(1, num(S.idle, 5)) * MIN, warnMs: num(S.warn, 60) * 1000, line: t('norm_now', norm), final: fin }));
   } catch (e) { /* bridge gone */ }
 }
 /** Picks made with +1 on the lock screen while the page wasn't looking. */
@@ -288,11 +293,14 @@ function endShift(at) {
   pushDisarm();
   const rec = snapshot(at || Date.now(), true);
   HIST.push(rec); saveH();
-  SH = null; saveSh(); pushEndRem();
-  setTimeout(checkWebUpdate, 1500);
-  if (APP_ANDROID) setTimeout(() => { if (updInfo) showUpdate(); else checkApkUpdate(false); }, 1800);
-  submit(rec, false);
-  if (S.pin && S.autoBackup) backup(false);
+  SH = null; saveSh();
+  submit(rec, false); // first: the table must get the closed shift whatever happens next
+  try {
+    pushEndRem();
+    setTimeout(checkWebUpdate, 1500);
+    if (APP_ANDROID) setTimeout(() => { if (updInfo) showUpdate(); else checkApkUpdate(false); }, 1800);
+    if (S.pin && S.autoBackup) backup(false);
+  } catch (e) { /* extras only */ }
   return rec;
 }
 const pct = (r) => r.norm > 0 ? Math.round(100 * r.picks / r.norm) : 0;
@@ -328,7 +336,7 @@ function register(force) {
   if (!S.nick || !u) return;
   const sig = S.nick + '|' + (S.team || '') + '|' + u, now = Date.now();
   if (!force && sig === load('regSig', '') && now - load('regAt', 0) < 24 * HOUR) return;
-  post({ action: 'register', key: CFG.key, nick: S.nick, team: S.team || '', device: deviceId(), platform: isIOS ? 'ios-web' : 'web', version: CFG.version })
+  post({ action: 'register', key: CFG.key, nick: S.nick, team: S.team || '', device: deviceId(), platform: APP_ANDROID ? 'android' : NATIVE ? 'beta' : isIOS ? 'ios-web' : 'web', version: NATIVE && NATIVE.version ? NATIVE.version() : CFG.version })
     .then(() => { save('regSig', sig); save('regAt', Date.now()); }).catch(() => {});
 }
 function addPending(b) { const p = load('pending', []); p.push(b); save('pending', p); }
@@ -1113,6 +1121,7 @@ function accountHtml() {
     <div class="row gap mt"><button class="btn pri grow" data-act="accNew">${t('acc_create')}</button><button class="btn hi grow" data-act="accLogin">${t('acc_login')}</button></div></div>`;
   return `<div class="card mt accc" data-act="myProfile"><div class="ava">${avatarOf(a)}</div><div class="grow"><b class="b17">${esc(a.nick || S.nick)}</b><p class="m13 var">${esc(a.acc)} · ${t('acc_profile')}</p></div><span class="chev">›</span></div>
     <button class="opt" data-act="copyAcc">${t('acc_copy', a.acc)}</button><button class="opt" data-act="avatar">${t('acc_avatar')}</button>
+    ${a.acc === 'LPP-001' ? `<button class="opt" data-act="admin">🛠 ${t('adm_title')}</button>` : ''}
     <button class="opt" data-act="accCode">${t('acc_code_title')}</button><button class="opt" data-act="accPass">${t('acc_change_pass')}</button><button class="opt tbad" data-act="accLogout">${t('acc_logout')}</button>`;
 }
 /** Android beta: the same phone is recognised — log in by itself after a reinstall. */
@@ -1390,6 +1399,31 @@ html.wgar body{padding-top:30px}
   setTimeout(apply, 300);
 })();
 
+
+// ------------------------------------------------------------------ admin (LPP-001): who has an account, who runs which version
+const ago = (ms) => { if (!ms) return '—'; const m = Math.round((Date.now() - ms) / MIN); return m < 60 ? m + ' мин' : m < 48 * 60 ? Math.round(m / 60) + ' ч' : Math.round(m / 1440) + ' дн'; };
+async function adminSheet() {
+  const a = ACC(); if (!a) return;
+  openSheet(`<p class="hint center mt2">${t('loading')}</p>`);
+  const r = await accCall({ action: 'acc_admin', acc: a.acc, token: a.token });
+  if (!r.ok) return openSheet(`<p class="b14 tbad mt2">${accErr(r.error)}</p><button class="btn hi mt2" data-act="sheetClose">${t('ok')}</button>`);
+  const us = (r.users || []).sort((x, y) => y.seen - x.seen), accs = (r.accounts || []).sort((x, y) => x.acc.localeCompare(y.acc));
+  const old = us.filter((u) => !/^2\./.test(u.version)), noAcc = us.filter((u) => !/^LPP-/.test(u.acc));
+  const row = (u) => `<div class="drow"><span class="grow"><b>${esc(u.nick)}</b><br><span class="m13 var">${esc(u.platform || '?')} ${esc(u.version || '?')} · ${ago(u.seen)} ${t('adm_ago')}${/^LPP-/.test(u.acc) ? ' · ' + esc(u.acc) : ''}</span></span></div>`;
+  openSheet(`<h2>🛠 ${t('adm_title')}</h2>
+    <div class="grid3 mt2"><div><b>${accs.length}</b><p>${t('adm_accs')}</p></div><div><b>${us.length}</b><p>${t('adm_users')}</p></div><div><b>${old.length}</b><p>${t('adm_old')}</p></div></div>
+    <p class="lbl mt2">${t('adm_old_list')} (${old.length})</p>${old.map(row).join('') || `<p class="hint">—</p>`}
+    <p class="lbl mt2">${t('adm_noacc')} (${noAcc.length})</p>${noAcc.map(row).join('') || `<p class="hint">—</p>`}
+    <p class="lbl mt2">${t('adm_accs_list')} (${accs.length})</p>${accs.map((x) => `<div class="drow"><span class="grow"><b>${esc(x.acc)}</b> ${esc(x.avatar)} ${esc(x.nick)}<br><span class="m13 var">${t('adm_made')} ${ago(x.made)} ${t('adm_ago')} · ${t('adm_seen')} ${ago(x.seen)} ${t('adm_ago')}</span></span><button class="chip" data-act="admReset" data-acc="${esc(x.acc)}" data-nick="${esc(x.nick)}">${t('adm_reset')}</button></div>`).join('')}
+    <p class="lbl mt2">${t('adm_all')} (${us.length})</p>${us.map(row).join('')}
+    <button class="btn hi mt2" data-act="sheetClose">${t('ok')}</button>`);
+}
+async function adminReset(acc, nick) {
+  const a = ACC(); if (!a || !confirm(t('adm_reset_q', nick, acc))) return;
+  const r = await accCall({ action: 'acc_admin_reset', acc: a.acc, token: a.token, target: acc });
+  alert(r.ok ? t('adm_reset_ok', nick, r.pass) : accErr(r.error));
+}
+
 // ------------------------------------------------------------------ events
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act],[data-tab],[data-hours],[data-month],[data-period],[data-theme],[data-round],[data-day]');
@@ -1407,6 +1441,8 @@ document.addEventListener('click', (e) => {
     case 'sheetClose': return closeSheet();
     case 'guess': if (SH) { SH.guess = Number(d.v); saveSh(); } closeSheet(); render(); return;
     case 'duel': return duel(d.to, d.nick);
+    case 'admin': return adminSheet();
+    case 'admReset': return adminReset(d.acc, d.nick);
     case 'winSet': S[d.k] = d.v; saveS(); winterApply(); render(); return;
     case 'updGo': if (!updBusy) { updBusy = true; sheetMsg(t('loading'), true); try { NATIVE.installUpdate(); } catch (e) { updBusy = false; } } return;
     case 'updCheck': return checkApkUpdate(true);
@@ -1528,6 +1564,13 @@ applyTheme();
 render();
 takeNativePicks(); nativeShift(); applyWake();
 if (!checkAutoEnd()) askStale();
+// 2.0–2.1: a forgotten shift closed at start-up could stay unsent (the table kept showing it as running) — send the last ones again
+(function resendRecent() {
+  if (load('resent22', false)) return;
+  save('resent22', true);
+  const since = Date.now() - 3 * 864e5;
+  HIST.filter((o) => o.finished && o.endR > since).forEach((o) => submit(o, false));
+})();
 setTimeout(whatsNew, 600);
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if (!S.nick) restoreFromMirror().then((ok) => { if (ok) location.reload(); });
@@ -1561,8 +1604,6 @@ function checkWebUpdate() {
 checkWebUpdate();
 
 // ------------------------------------------------------------------ Android app update (2.0+: the page asks Android)
-const APP_ANDROID = !!(NATIVE && NATIVE.checkUpdate && !NATIVE.isBeta());
-let updInfo = null, updAsked = 0, updBusy = false;
 const updUrgent = () => { try { return Number(rc().minVersion) > Number(NATIVE.versionCode()); } catch (e) { return false; } };
 function checkApkUpdate(manual) {
   if (!APP_ANDROID || updBusy) return;
