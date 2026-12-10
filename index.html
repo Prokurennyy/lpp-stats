@@ -255,14 +255,29 @@ html.glass.noblur #sheet .sh-card{background:#1c1c20}
 .code{font-size:44px;font-weight:800;letter-spacing:4px;text-align:center;margin:18px 0 0;font-variant-numeric:tabular-nums}
 .rrow{cursor:pointer}
 html.glass .md,html.glass .grid3>div,html.glass .avopt,html.glass .ava{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.12)}
+
+.qrow{display:flex;align-items:center;gap:10px;padding:8px 0;font-size:15px;font-weight:600}
+.qrow+.qrow{border-top:1px solid rgba(255,255,255,.06)}
+.qdot{width:22px;height:22px;flex:none;border-radius:50%;border:1.5px solid var(--outline);display:grid;place-items:center;font-size:13px;font-weight:800}
+.qrow.ok .qdot{background:var(--primary);color:var(--onPrimary);border-color:var(--primary)}
+.qrow.ok .grow{color:var(--textVar);text-decoration:line-through}
+.qbar{width:64px;height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden}.qbar i{display:block;height:100%;background:var(--primary)}
+.drow{display:flex;align-items:center;gap:8px;padding:8px 0;font-size:15px}.drow .vs{color:var(--textVar);font-size:12px}.drow .b{font-weight:800}.drow .right{text-align:right}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;text-align:center}
+.grid4>div{background:var(--surface);border:1px solid var(--stroke);border-radius:14px;padding:10px 2px}.grid4 b{font-size:18px}.grid4 p{margin:2px 0 0;font-size:11px;color:var(--textVar)}
+html.glass .grid4>div{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.12)}
+.avgrid.g{grid-template-columns:repeat(3,1fr)}.avgrid.g .avopt{aspect-ratio:auto;padding:16px 0;font-size:20px;font-weight:800;color:var(--text)}
+.qgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.qgrid>div{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:14px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);font-size:12px;line-height:1.25;color:var(--textVar)}
+.qgrid>div b{font-size:18px;color:var(--text);min-width:22px;text-align:center}.qgrid>div.none{opacity:.45}
 </style>
 </head>
 <body>
 <main id="main"></main>
 <div id="clicker" hidden><button id="minus" aria-label="-1">−1</button><button id="plus" aria-label="+1">+1</button></div>
 <nav id="nav"></nav>
-<script src="config.js?v=2.0"></script>
-<script src="i18n.js?v=2.0"></script>
-<script src="app.js?v=2.0"></script>
+<script src="config.js?v=2.1"></script>
+<script src="i18n.js?v=2.1"></script>
+<script src="app.js?v=2.1"></script>
 </body>
 </html>

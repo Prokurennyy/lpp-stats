@@ -279,7 +279,8 @@ function snapshot(endRaw, finished) {
   return { id: SH.id, startRaw: SH.startRaw, startR, endRaw, endR, plannedH: SH.plannedH, picks: picksCount(SH),
     workMin: Math.floor(w / MIN), norm: normFor(w, num(S.norm, 22)), normPerHour: num(S.norm, 22), paidH: paid,
     nightH: night, pay: pay(paid), overCount: SH.overCount, overMin: Math.floor(SH.overMs / MIN),
-    kind: shiftKind(startR), bestHour: bestHour(startR, SH.picks), procMin: Math.floor(procMs(SH, endRaw) / MIN), finished };
+    kind: shiftKind(startR), bestHour: bestHour(startR, SH.picks), procMin: Math.floor(procMs(SH, endRaw) / MIN), finished,
+    q: quests(SH, picksCount(SH), normFor(w, num(S.norm, 22)), true).bits, qs: questPick(SH.id), even: evenness(SH), guess: SH.guess == null ? '' : SH.guess };
 }
 function endShift(at) {
   if (SH.pausedAt) resume();
@@ -300,7 +301,7 @@ const pct = (r) => r.norm > 0 ? Math.round(100 * r.picks / r.norm) : 0;
 function payload(rec, live) {
   return { action: 'submit', key: CFG.key, nick: S.nick, team: S.team, id: rec.id,
     date: new Date(rec.startR).toISOString().slice(0, 10), start: rec.startR, end: rec.endR,
-    hours: Math.round(rec.workMin / 60 * 100) / 100, picks: rec.picks, norm: rec.norm, kind: rec.kind, live, streak: streak(), acc: (ACC() || {}).acc || '' };
+    hours: Math.round(rec.workMin / 60 * 100) / 100, picks: rec.picks, norm: rec.norm, kind: rec.kind, live, streak: streak(), acc: (ACC() || {}).acc || '', q: rec.q || 0, guess: rec.guess == null ? '' : rec.guess, even: rec.even == null ? '' : rec.even };
 }
 async function post(body) {
   if (NATIVE && NATIVE.isBeta() && body.action !== 'restore' && !String(body.action).startsWith('acc_')) return { ok: true, beta: true }; // beta: nothing goes to the table
@@ -631,6 +632,7 @@ function activeHtml() {
     <p class="hint mt" id="vIdleSub"></p>
     <div class="row gap mt"><button class="btn hi grow" id="bProc" data-act="proc"></button><button class="btn hi grow" id="bMute" data-act="mute"></button></div>
   </div>
+  ${questsHtml()}
   <div class="card mt">
     <p class="lbl">${t('shift_progress')}</p><p class="b16" id="vTime"></p>
     <div class="bar mt"><i id="bTime"></i></div>
@@ -656,6 +658,7 @@ function update() {
   if (!$('vPicks')) return;
   const perH = num(S.norm, 22), planned = SH.plannedH, startR = SH.startR;
   const picks = picksCount(SH), w = workMs(now, SH), norm = normFor(w, perH);
+  questsUpdate(picks, norm);
   const pm = procMs(SH, now), onProc = !!SH.procAt;
   const target = shiftTarget(planned, pm), breakMsAll = breakMin(planned) * MIN;
   const diff = picks - norm, paused = !!SH.pausedAt;
@@ -806,6 +809,8 @@ function histCard(o) {
   let l3 = t('hist_line', o.picks, o.norm, workH > 0 ? fnum(o.picks / workH) : '—');
   if (o.overCount > 0) l3 += ' · ' + t('hist_over', o.overCount);
   if (o.procMin > 0) l3 += ' · ' + t('hist_proc', dur(o.procMin * MIN));
+  if (o.q) l3 += ' · ✓' + QUESTS.filter((_, i) => o.q & (1 << i)).length + '/' + ((o.qs || []).length || 4);
+  if (o.even !== '' && o.even != null) l3 += ' · ❄' + o.even;
   return `<div class="card mt" data-del="${esc(o.id)}">
     <div class="row"><b class="grow b16">${esc(day)} · ${kinds()[Math.max(0, Math.min(2, o.kind))]}</b><span class="diff ${p >= 100 ? 'good' : 'bad'}">${p}%</span><button class="trash" data-act="delShift" data-id="${esc(o.id)}" aria-label="${t('delete')}">${ic('trash')}</button></div>
     <p class="m14 var">${hm(o.startR)}–${hm(o.endR)} · ${t('paid_h', fnum(o.paidH))}</p>
@@ -852,7 +857,7 @@ function ratingHtml() {
   let h = `<header><h1>${t('tab_rating')}</h1>${S.team ? `<p class="sub">${esc(t('team_fmt', S.team))}</p>` : ''}</header>
   <div class="row chips">${ids.map((id, i) => `<button class="chip ${id === ratingPeriod ? 'sel' : ''}" data-period="${id}">${t(names[i])}</button>`).join('')}</div>`;
   if (!sheetUrl()) return h + `<div class="card sec mt2"><b class="b18">${t('rating_not_set_title')}</b><p>${t('rating_not_set_msg')}</p></div>`;
-  return h + `<div id="rAcc"></div><p class="hint center mt3" id="rStatus">${t('loading')}</p><div id="rList"></div><button class="btn hi mt2" data-act="refresh">${ic('reload')}${t('refresh')}</button>`;
+  return h + `<div id="rAcc"></div><div id="rFun"></div><p class="hint center mt3" id="rStatus">${t('loading')}</p><div id="rList"></div><button class="btn hi mt2" data-act="refresh">${ic('reload')}${t('refresh')}</button>`;
 }
 async function loadRating() {
   const u = sheetUrl();
@@ -866,6 +871,7 @@ async function loadRating() {
     const rows = j.rows || [];
     if (!rows.length) { $('rStatus').textContent = t('rating_empty'); return; }
     $('rStatus').textContent = t('users_count', j.users != null ? j.users : rows.length);
+    if ($('rFun')) $('rFun').innerHTML = funRatingHtml(j);
     const nb = $('rAcc');
     if (nb) nb.innerHTML = j.accOnly && !ACC() ? `<div class="card mt"><b class="b16">${t('acc_rating_title')}</b><p class="hint mt">${t('acc_rating_text')}</p><button class="btn pri mt" data-act="accNew">${t('acc_create')}</button></div>` : '';
     $('rList').innerHTML = rows.map((r, i) => {
@@ -898,6 +904,10 @@ function settingsHtml() {
   <h3>${t('s_profile')}</h3>
   ${f('s_nick', 'nick')}${f('s_team', 'team')}${link}${f('s_url', 'url', 'url')}${tg('s_live', 'live')}
   <h3>${t('s_norm')}</h3>
+  <h3>❄ ${t('s_winter')}</h3>
+  <label class="toggle mt"><span class="grow">${t('s_winter_on')}</span><input type="checkbox" data-bkey="winter" ${S.winter !== false ? 'checked' : ''}><i></i></label>
+  ${S.winter !== false ? `<p class="lbl mt">${t('s_win_gar')}</p><div class="row chips">${[['warm', 'wg_warm'], ['ice', 'wg_ice'], ['mono', 'wg_mono'], ['color', 'wg_color'], ['off', 'wg_off']].map(([v, l]) => `<button class="chip ${(S.winGar || 'warm') === v ? 'sel' : ''}" data-act="winSet" data-k="winGar" data-v="${v}">${t(l)}</button>`).join('')}</div>
+  <p class="lbl mt">${t('s_win_snow')}</p><div class="row chips">${[['off', 'ws_off'], ['light', 'ws_light'], ['heavy', 'ws_heavy']].map(([v, l]) => `<button class="chip ${(S.winSnow || 'light') === v ? 'sel' : ''}" data-act="winSet" data-k="winSnow" data-v="${v}">${t(l)}</button>`).join('')}</div>` : ''}
   <label class="toggle mt"><span class="grow">${t('s_auto_end')}</span><input type="checkbox" data-bkey="autoEnd" ${S.autoEnd !== false ? 'checked' : ''}><i></i></label>
   <p class="hint mt">${t('s_auto_end_hint', autoEndMin(), winMin())}</p>
   ${f('s_norm_per_hour', 'norm', 'number')}${f('s_idle_limit', 'idle', 'number')}${f('s_warn_before', 'warn', 'number')}
@@ -1010,7 +1020,7 @@ function openWelcome(mode) {
     ? fld('wNick', t('s_nick'), 'text', S.nick, t('acc_nick_ph')) + fld('wPass', t('acc_pass'), 'password', '', t('acc_pass_ph')) + `<p class="hint mt">${t('acc_pass_rule')}</p>`
       + `<button class="btn pri mt2" data-act="wNew">${t('acc_create')}</button>${S.nick ? '' : `<button class="btn hi mt" data-act="wSkip">${t('acc_skip')}</button><p class="hint mt">${t('acc_skip_hint')}</p>`}`
     : welcomeMode === 'login'
-      ? fld('wLogin', t('acc_login_label'), 'text', '', 'LPP-1234') + fld('wPass', t('acc_pass'), 'password', '') + `<button class="btn pri mt2" data-act="wLogin">${t('acc_login')}</button><p class="hint mt">${t('acc_forgot')}</p>`
+      ? fld('wLogin', t('acc_login_label'), 'text', '', 'LPP-001') + fld('wPass', t('acc_pass'), 'password', '') + `<button class="btn pri mt2" data-act="wLogin">${t('acc_login')}</button><p class="hint mt">${t('acc_forgot')}</p>`
       : fld('wCode', t('acc_code_label'), 'tel', '', '123456') + `<p class="hint mt">${t('acc_code_hint')}</p><button class="btn pri mt2" data-act="wCode">${t('acc_login')}</button>`;
   openSheet(`<h2>${t('acc_welcome')}</h2><p class="sub">${t('acc_welcome_sub')}</p><div class="row chips mt2">${seg}</div>${body}<p id="shMsg" class="b14 mt"></p>`);
 }
@@ -1091,6 +1101,7 @@ async function openProfile(acc, nick) {
       <p class="hint center">${t('pf_medals_hint')}</p>
       <div class="grid3 mt2"><div><b>${s.shifts || 0}</b><p>${t('st_shifts')}</p></div><div><b>${s.picks || 0}</b><p>${t('st_picks')}</p></div><div><b>${s.best || 0}%</b><p>${t('pf_best')}</p></div></div>
       <p class="hint center mt">${t('pf_since', since)} · ${t('pf_hours', s.hours || 0)}</p>
+      ${profileFunHtml(s, j)}
       ${mine ? `<button class="btn hi mt2" data-act="avatar">${t('acc_avatar')}</button>` : ''}<button class="btn hi mt" data-act="sheetClose">${t('ok')}</button>`);
   } catch (e) {
     openSheet(`<p class="b14 tbad mt2">${t('net_error', e.message || e)}</p><button class="btn hi mt2" data-act="sheetClose">${t('ok')}</button>`);
@@ -1115,6 +1126,270 @@ async function accAutoDevice() {
   if (S.nick && !load('accAsked', false) && !document.querySelector('#sheet.on')) { save('accAsked', true); openWelcome('new'); }
 }
 
+// ------------------------------------------------------------------ fun: quests, forecast, evenness, duels, marathon, winter
+/** Picks in runs without idle (gap ≤ idle limit). */
+function runs(picks, limitMs) {
+  const out = []; let a = 0;
+  for (let i = 1; i <= picks.length; i++) if (i === picks.length || picks[i] - picks[i - 1] > limitMs) { out.push([a, i - 1]); a = i; }
+  return picks.length ? out : [];
+}
+/** All shift quests. Each person gets 4 of them per shift, picked at random (fixed by the shift id, so a reload keeps them). */
+const QUESTS = [
+  ['q_norm', (c) => [c.norm > 0 && c.n >= c.norm, c.norm > 0 ? c.n / c.norm : 0]],
+  ['q_2h', (c) => [c.run >= 120 * MIN, c.run / (120 * MIN)]],
+  ['q_100', (c) => [c.runN >= 100, c.runN / 100]],
+  ['q_fast', (c) => [c.first <= (15 + winMin()) * MIN, c.first <= (15 + winMin()) * MIN ? 1 : 0]],
+  ['q_half', (c) => [c.half >= c.target / 2 && c.target > 0, c.target ? c.half / (c.target / 2) : 0]],
+  ['q_hour25', (c) => [c.peak >= 25, c.peak / 25]],
+  ['q_noidle', (c) => [c.ended && c.over === 0 && c.n > 0, c.over === 0 ? 1 : 0, true]],
+  ['q_110', (c) => [c.norm > 0 && c.n >= 1.1 * c.norm, c.norm > 0 ? c.n / (1.1 * c.norm) : 0]],
+  ['q_hours15', (c) => [c.hoursOk >= 4 && c.hoursLow === 0, c.hoursLow ? 0 : c.hoursOk / 4]],
+  ['q_finish', (c) => [c.ended && c.last >= 20, c.last / 20, true]],
+];
+function questPick(id) {
+  let h = 2166136261; for (const ch of String(id)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+  const idx = QUESTS.map((_, i) => i);
+  for (let i = idx.length - 1; i > 0; i--) { h = Math.imul(h ^ (h >>> 15), 2246822507) >>> 0; const j = h % (i + 1); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+  return idx.slice(0, 4).sort((a, b) => a - b);
+}
+/** Facts about the shift that the quests look at. */
+function questFacts(sh, picksN, normN, ended) {
+  const p = (sh.picks || []).slice().sort((a, b) => a - b), lim = Math.max(1, num(S.idle, 5)) * MIN, start = Math.max(sh.startR, sh.startRaw || 0);
+  let run = 0, runN = 0;
+  runs(p, lim).forEach(([a, b]) => { run = Math.max(run, p[b] - p[a]); runN = Math.max(runN, b - a + 1); });
+  let peak = 0;
+  for (let i = 0, j = 0; i < p.length; i++) { while (p[i] - p[j] > HOUR) j++; peak = Math.max(peak, i - j + 1); }
+  const target = shiftTarget(sh.plannedH || 8), mid = sh.startR + (sh.plannedH || 8) * HOUR / 2;
+  const now = p.length ? Math.max(Date.now(), p[p.length - 1]) : Date.now(), full = Math.floor((Math.min(now, p.length ? p[p.length - 1] : now) - sh.startR) / HOUR);
+  const per = new Array(Math.max(0, full)).fill(0); p.forEach((x) => { const k = Math.floor((x - sh.startR) / HOUR); if (k >= 0 && k < full) per[k]++; });
+  const lastT = p.length ? p[p.length - 1] : 0;
+  return { n: picksN, norm: normN, run, runN, first: p.length ? p[0] - start : Infinity, peak, target, half: p.filter((x) => x <= mid).length,
+    over: sh.overCount || 0, ended, hoursOk: per.filter((x) => x >= 15).length, hoursLow: per.filter((x) => x < 15).length,
+    last: p.filter((x) => x > lastT - HOUR).length };
+}
+function quests(sh, picksN, normN, ended) {
+  const c = questFacts(sh, picksN, normN, !!ended), mine = questPick(sh.id);
+  const list = mine.map((i) => { const r = QUESTS[i][1](c); return { i, key: QUESTS[i][0], done: !!r[0], prog: Math.max(0, Math.min(1, r[1] || 0)), atEnd: !!r[2] }; });
+  return { list, bits: list.reduce((s, q) => s | (q.done ? 1 << q.i : 0), 0), mine };
+}
+/** Evenness 0–100: how steady the pace was in 30-minute blocks (shifts of 4 h+). */
+function evenness(sh) {
+  const p = (sh.picks || []).slice().sort((a, b) => a - b);
+  if (p.length < 20 || p[p.length - 1] - p[0] < 4 * 60 * MIN) return '';
+  const B = 30 * MIN, n = Math.floor((p[p.length - 1] - p[0]) / B), c = new Array(n).fill(0);
+  p.forEach((x) => { const i = Math.floor((x - p[0]) / B); if (i < n) c[i]++; });
+  const m = c.reduce((s, x) => s + x, 0) / n, sd = Math.sqrt(c.reduce((s, x) => s + (x - m) * (x - m), 0) / n);
+  return m > 0 ? Math.max(0, Math.round(100 * (1 - sd / m))) : 0;
+}
+const guessPts = (g, real) => g === '' || g == null ? null : Math.max(0, 10 - Math.round(Math.abs(g - real) / 2));
+function questsHtml() {
+  return `<div class="card mt" id="cQuests"><p class="lbl">${t('q_title')}</p><div id="qList"></div>${SH && SH.guess != null && SH.guess !== '' ? `<p class="hint mt" id="qGuess"></p>` : ''}</div>`;
+}
+let qLast = '';
+function questsUpdate(picksN, normN) {
+  const el = $('qList'); if (!el || !SH) return;
+  const stamp = SH.id + '|' + picksN + '|' + Math.floor(Date.now() / 20000) + '|' + (SH.overCount || 0);
+  if (stamp === qLast && el.dataset.k) return; qLast = stamp;
+  const q = quests(SH, picksN, normN, false);
+  const k = q.bits + '|' + q.list.map((x) => Math.round(x.prog * 20)).join();
+  if (el.dataset.k === k) return; el.dataset.k = k;
+  el.innerHTML = q.list.map((x) => `<div class="qrow ${x.done ? 'ok' : ''}"><span class="qdot">${x.done ? '✓' : ''}</span><span class="grow">${t(x.key)}${x.atEnd && !x.done ? ` <span class="var m13">· ${t('q_at_end')}</span>` : ''}</span>${x.done ? '' : `<span class="qbar"><i style="width:${Math.round(x.prog * 100)}%"></i></span>`}</div>`).join('');
+  const g = $('qGuess'); if (g) g.textContent = t('q_guess_now', SH.guess);
+}
+/** After «Старт»: optional forecast of the shift result. */
+function askGuess() {
+  openSheet(`<h2>${t('g_title')}</h2><p class="sub">${t('g_sub')}</p><div class="avgrid g mt2">${[80, 90, 100, 105, 110, 120].map((v) => `<button class="avopt" data-act="guess" data-v="${v}">${v}%</button>`).join('')}</div>
+    <button class="btn hi mt2" data-act="sheetClose">${t('g_skip')}</button>`);
+}
+/** End of shift: what came out of the quests, the forecast and the pace. */
+function shiftSummary(rec) {
+  const p = pct(rec), gp = guessPts(rec.guess, p), mine = rec.qs || [], done = mine.filter((i) => rec.q & (1 << i));
+  openSheet(`<div class="pf"><div class="ava big">${p >= 100 ? '🏆' : '💪'}</div><h2>${t('sum_title', p)}</h2><p class="sub">${t('hist_line', rec.picks, rec.norm, rec.workMin > 0 ? fnum(rec.picks / (rec.workMin / 60)) : '—')}</p></div>
+    ${mine.length ? `<p class="lbl mt2">${t('q_title')} · ${done.length}/${mine.length}</p>${mine.map((i) => `<div class="qrow ${rec.q & (1 << i) ? 'ok' : ''}"><span class="qdot">${rec.q & (1 << i) ? '✓' : ''}</span><span class="grow">${t(QUESTS[i][0])}</span></div>`).join('')}` : ''}
+    ${gp != null ? `<div class="card mt2"><b class="b16">${t('sum_guess', rec.guess, p)}</b><p class="m14 mt">${t('sum_guess_pts', gp)}</p></div>` : ''}
+    ${rec.even !== '' && rec.even != null ? `<div class="card mt"><b class="b16">❄ ${t('sum_even', rec.even)}</b><p class="m14 mt">${t('sum_even_hint')}</p></div>` : ''}
+    <button class="btn pri mt2" data-act="sheetClose">${t('ok')}</button>`);
+}
+/** Rating: the month marathon (all together) and today's duels. */
+function funRatingHtml(j) {
+  const goal = Number((rc().marathon || {}).goal) || 0, m = j.month || {};
+  let h = '';
+  if (goal && m.picks != null) {
+    const pr = Math.min(1, m.picks / goal);
+    h += `<div class="card mt"><div class="row"><b class="grow b16">${esc((rc().marathon || {}).title || t('mar_title'))}</b><b class="b16">${Math.round(pr * 100)}%</b></div>
+      <div class="bar mt"><i style="width:${(pr * 100).toFixed(1)}%"></i></div><p class="m13 var mt">${t('mar_line', fmtInt(m.picks), fmtInt(goal), m.people || 0)}</p></div>`;
+  }
+  const d = j.duels || [];
+  if (d.length) {
+    h += `<div class="card mt"><p class="lbl">${t('duel_today')}</p>${d.map((o) => {
+      const a = o.ap == null ? '—' : o.ap + '%', b = o.bp == null ? '—' : o.bp + '%', wa = o.ap != null && o.bp != null && o.ap > o.bp, wb = o.ap != null && o.bp != null && o.bp > o.ap;
+      return `<div class="drow"><span class="grow ${wa ? 'b' : ''}">${esc(o.an)}</span><b class="${wa ? 'tgood' : ''}">${a}</b><span class="vs">vs</span><b class="${wb ? 'tgood' : ''}">${b}</b><span class="grow right ${wb ? 'b' : ''}">${esc(o.bn)}</span></div>`;
+    }).join('')}</div>`;
+  }
+  return h;
+}
+const fmtInt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+function profileFunHtml(s, j) {
+  const q = s.quests || [], d = s.duels || [0, 0, 0], tot = q.reduce((a, b) => a + (b || 0), 0);
+  return `<p class="lbl mt2">${t('pf_quests', tot)}</p><div class="qgrid">${QUESTS.map(([k], i) => `<div class="${q[i] ? '' : 'none'}"><b>${q[i] || 0}</b><span>${t(k)}</span></div>`).join('')}</div>
+    <div class="grid3 mt"><div><b>${s.snow || 0}</b><p>❄ ${t('pf_snow')}</p></div><div><b>${d[0]}–${d[1]}${d[2] ? '–' + d[2] : ''}</b><p>${t('pf_duels')}</p></div><div><b>${s.guessPts || 0}</b><p>${t('pf_guess', s.guesses || 0)}</p></div></div>
+    ${s.monthPicks ? `<p class="hint center mt">${t('pf_month', fmtInt(s.monthPicks))}</p>` : ''}
+    ${j.acc && ACC() && ACC().acc !== j.acc ? `<button class="btn pri mt2" data-act="duel" data-to="${esc(j.acc)}" data-nick="${esc(j.nick)}">⚔ ${t('duel_btn')}</button>` : ''}`;
+}
+async function duel(to, nick) {
+  const a = ACC(); if (!a) return openWelcome('new');
+  if (!confirm(t('duel_q', nick))) return;
+  const r = await accCall({ action: 'acc_duel', acc: a.acc, token: a.token, to });
+  alert(r.ok ? t(r.already ? 'duel_already' : 'duel_sent', nick) : r.error === 'limit' ? t('duel_limit') : accErr(r.error));
+  if (r.ok) closeSheet();
+}
+
+/* LPP Stats — winter decoration (preview). Garland on top, falling snow, snow caps.
+   Everything is pointer-events:none, pauses when the screen is hidden, respects "reduce motion",
+   and gets lighter on weak phones (blur switched off). */
+// ------------------------------------------------------------------ winter: garland, snow, snow on the menu, New Year countdown
+(function winter() {
+  const W = { garland: 'off', snow: 'off', cap: false, countdown: false, burst: false };
+  /** Winter is on from 1 Dec to 15 Jan (or when the remote config says so), unless switched off in settings. */
+  const season = () => { const d = new Date(), m = d.getMonth(); const f = (rc().flags || {}).winter; return f === true || (f !== false && (m === 11 || (m === 0 && d.getDate() <= 15))); };
+  function readW() {
+    const on = season() && S.winter !== false;
+    Object.assign(W, { garland: on ? (S.winGar || 'warm') : 'off', snow: on ? (S.winSnow || 'light') : 'off', cap: on, countdown: on, burst: on });
+  }
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const weak = () => document.documentElement.classList.contains('noblur');
+
+  const css = document.createElement('style');
+  css.textContent = `
+html.wgar body{padding-top:30px}
+#wGar{position:fixed;left:0;right:0;top:var(--safeT,env(safe-area-inset-top,0px));height:40px;z-index:40;pointer-events:none;max-width:560px;margin:0 auto}
+#wGar svg{width:100%;height:100%;overflow:visible}
+#wGar .wire{fill:none;stroke:#3a3a3a;stroke-width:1.6}
+#wGar .glow{animation:wTw 2.4s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+#wGar .bulb{animation:wB 2.4s ease-in-out infinite}
+@keyframes wTw{0%,100%{opacity:.95;transform:scale(1)}50%{opacity:.25;transform:scale(.7)}}
+@keyframes wB{0%,100%{opacity:1}50%{opacity:.55}}
+#wSnow{position:fixed;inset:0;z-index:39;pointer-events:none;max-width:560px;margin:0 auto}
+.wcap{position:relative}
+.wcap::before{content:"";position:absolute;left:10px;right:10px;top:-7px;height:16px;z-index:3;pointer-events:none;
+ background:#f4f7fb;filter:drop-shadow(0 2px 3px rgba(0,0,0,.35));
+ -webkit-mask:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 16' preserveAspectRatio='none'><path d='M0 9 C12 2 22 3 32 7 C44 12 52 4 66 4 C80 4 86 11 100 9 C114 7 120 1 136 3 C150 5 156 12 170 9 C182 6 190 3 200 8 L200 16 L0 16 Z' fill='black'/></svg>") center/100% 100% no-repeat;
+ mask:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 16' preserveAspectRatio='none'><path d='M0 9 C12 2 22 3 32 7 C44 12 52 4 66 4 C80 4 86 11 100 9 C114 7 120 1 136 3 C150 5 156 12 170 9 C182 6 190 3 200 8 L200 16 L0 16 Z' fill='black'/></svg>") center/100% 100% no-repeat}
+#nav.wcap::before{top:-6px;left:22px;right:22px;height:13px}
+.wchip{display:inline-flex;align-items:center;gap:6px;margin-top:8px;padding:6px 12px;border-radius:999px;font-size:14px;font-weight:600;
+ background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);color:var(--text)}
+.wflake{position:fixed;z-index:41;pointer-events:none;color:#fff;font-size:14px;will-change:transform,opacity}`;
+  document.head.appendChild(css);
+
+  // ---------------------------------------------------------------- garland
+  const PAL = {
+    warm: ['#ffd9a0', '#ffe7c2', '#ffcf87'],
+    ice: ['#e8f4ff', '#bfe0ff', '#ffffff'],
+    color: ['#ff5a5a', '#ffd24a', '#4ad07a', '#4aa8ff'],
+    mono: ['#ffffff', '#d9d9d9', '#ffffff'],
+  };
+  function drawGarland() {
+    let g = document.getElementById('wGar');
+    document.documentElement.classList.toggle('wgar', W.garland !== 'off');
+    if (W.garland === 'off') { if (g) g.remove(); return; }
+    if (!g) { g = document.createElement('div'); g.id = 'wGar'; document.body.appendChild(g); }
+    const w = Math.min(innerWidth, 560), swags = w < 400 ? 3 : 4, seg = w / swags, sag = 11, top = 2;
+    let path = '', bulbs = '', defs = '', k = 0;
+    const cols = PAL[W.garland] || PAL.warm;
+    cols.forEach((c, i) => { defs += `<radialGradient id="wg${i}"><stop offset="0" stop-color="${c}" stop-opacity=".9"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></radialGradient>`; });
+    for (let s = 0; s < swags; s++) {
+      const x0 = s * seg, x1 = x0 + seg;
+      path += `M${x0} ${top} Q${x0 + seg / 2} ${top + sag * 2} ${x1} ${top}`;
+      const n = Math.max(4, Math.round(seg / 30));
+      for (let j = 1; j < n; j++) {
+        const tt = j / n, x = (1 - tt) * (1 - tt) * x0 + 2 * (1 - tt) * tt * (x0 + seg / 2) + tt * tt * x1;
+        const y = (1 - tt) * (1 - tt) * top + 2 * (1 - tt) * tt * (top + sag * 2) + tt * tt * top;
+        const ci = k % cols.length, d = ((k * 0.37) % 2.4).toFixed(2), dur = (2 + (k % 3) * 0.4).toFixed(1);
+        const rot = ((tt - 0.5) * 30).toFixed(0);
+        bulbs += `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${rot})">`
+          + (weak() ? '' : `<circle class="glow" cx="0" cy="9" r="11" fill="url(#wg${ci})" style="animation-delay:-${d}s;animation-duration:${dur}s"/>`)
+          + `<rect x="-2" y="0" width="4" height="4" rx="1" fill="#555"/>`
+          + `<ellipse class="bulb" cx="0" cy="9" rx="3.6" ry="5.4" fill="${cols[ci]}" style="animation-delay:-${d}s;animation-duration:${dur}s"/>`
+          + `<ellipse cx="-1.2" cy="7" rx="1" ry="1.8" fill="#fff" opacity=".7"/></g>`;
+        k++;
+      }
+    }
+    g.innerHTML = `<svg viewBox="0 0 ${w} 46" preserveAspectRatio="none"><defs>${defs}</defs><path class="wire" d="${path}"/>${bulbs}</svg>`;
+    if (reduce) g.querySelectorAll('.glow,.bulb').forEach((e) => { e.style.animation = 'none'; });
+  }
+
+  // ---------------------------------------------------------------- snow
+  let cv, ctx, flakes = [], raf = 0, last = 0;
+  const COUNT = { off: 0, light: 45, heavy: 110 };
+  function snowSetup() {
+    const n = reduce ? 0 : Math.round((COUNT[W.snow] || 0) * (weak() ? 0.5 : 1));
+    if (!n) { if (cv) { cancelAnimationFrame(raf); cv.remove(); cv = null; } return; }
+    if (!cv) { cv = document.createElement('canvas'); cv.id = 'wSnow'; document.body.appendChild(cv); ctx = cv.getContext('2d'); }
+    const dpr = Math.min(2, devicePixelRatio || 1), w = Math.min(innerWidth, 560), h = innerHeight;
+    cv.width = w * dpr; cv.height = h * dpr; cv.style.width = w + 'px'; cv.style.height = h + 'px'; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    flakes = Array.from({ length: n }, () => mk(w, h, true));
+    cancelAnimationFrame(raf); last = 0; raf = requestAnimationFrame(tick);
+  }
+  function mk(w, h, any) {
+    const z = Math.random(); // depth: far flakes small, slow, faint
+    return { x: Math.random() * w, y: any ? Math.random() * h : -6, r: 0.7 + z * 2.1, v: 14 + z * 34, a: 0.35 + z * 0.55, ph: Math.random() * 6.28, sw: 6 + Math.random() * 16 };
+  }
+  function tick(ts) {
+    raf = requestAnimationFrame(tick);
+    if (document.hidden || (last && ts - last < 30)) return; // ~30 frames a second is plenty for snow
+    const dt = last ? Math.min(0.08, (ts - last) / 1000) : 0.033; last = ts;
+    const w = cv.width / Math.min(2, devicePixelRatio || 1), h = cv.height / Math.min(2, devicePixelRatio || 1);
+    ctx.clearRect(0, 0, w, h);
+    for (const f of flakes) {
+      f.y += f.v * dt; f.ph += dt * 0.8;
+      const x = f.x + Math.sin(f.ph) * f.sw * 0.3;
+      if (f.y > h + 6) Object.assign(f, mk(w, h, false));
+      ctx.globalAlpha = f.a; ctx.beginPath(); ctx.arc(x, f.y, f.r, 0, 6.283); ctx.fillStyle = '#fff'; ctx.fill();
+    }
+  }
+
+  // ---------------------------------------------------------------- caps, countdown, burst
+  function decorate() {
+    document.querySelectorAll('.wcap').forEach((e) => e.classList.remove('wcap'));
+    if (W.cap) {
+      const nav = document.getElementById('nav'); if (nav) nav.classList.add('wcap');
+    }
+    const old = document.getElementById('wCount'); if (old) old.remove();
+    if (W.countdown) {
+      const h = document.querySelector('.head') || document.querySelector('#main header, main header'); if (!h) return;
+      const now = new Date(), ny = new Date(now.getFullYear() + 1, 0, 1), d = Math.ceil((ny - now) / 864e5);
+      const el = document.createElement('div'); el.id = 'wCount'; el.className = 'wchip';
+      el.textContent = '❄ ' + (now.getMonth() === 11 ? t('w_ny', d) : t('w_winter'));
+      h.insertAdjacentElement('afterend', el);
+    }
+  }
+  function burst(x, y) {
+    if (reduce) return;
+    for (let i = 0; i < 14; i++) {
+      const s = document.createElement('span'); s.className = 'wflake'; s.textContent = '❄';
+      s.style.left = x + 'px'; s.style.top = y + 'px'; s.style.fontSize = (10 + Math.random() * 10) + 'px';
+      document.body.appendChild(s);
+      const a = Math.random() * 6.283, dist = 50 + Math.random() * 70;
+      s.animate([{ transform: 'translate(-50%,-50%) scale(.4)', opacity: 1 }, { transform: `translate(calc(-50% + ${Math.cos(a) * dist}px), calc(-50% + ${Math.sin(a) * dist + 40}px)) rotate(${Math.random() * 180}deg) scale(1)`, opacity: 0 }],
+        { duration: 900 + Math.random() * 500, easing: 'cubic-bezier(.2,.7,.3,1)' }).onfinish = () => s.remove();
+    }
+  }
+  // a little snow puff every 10th pick (preview: on every +1 so it can be seen)
+  // a puff of snow on every 10th pick
+  document.addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('#plus');
+    if (W.burst && b) setTimeout(() => { if (SH && picksCount(SH) % 10 === 0) { const r = b.getBoundingClientRect(); burst(r.left + r.width / 2, r.top + r.height / 2); } }, 0);
+  }, true);
+
+  function apply() { readW(); drawGarland(); snowSetup(); decorate(); }
+  window.winterApply = apply;
+  // the app re-renders its screens: keep caps and the chip on the new elements
+  new MutationObserver(() => { if (!document.getElementById('wCount') && W.countdown) decorate(); else if (W.cap && !document.querySelector('.wcap')) decorate(); })
+    .observe(document.body, { childList: true, subtree: true });
+  addEventListener('resize', () => { drawGarland(); snowSetup(); });
+  setTimeout(apply, 300);
+})();
+
 // ------------------------------------------------------------------ events
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act],[data-tab],[data-hours],[data-month],[data-period],[data-theme],[data-round],[data-day]');
@@ -1130,6 +1405,9 @@ document.addEventListener('click', (e) => {
   if (d.day) { const a = String(S.remindDays).padEnd(7, '0').split(''); a[+d.day] = a[+d.day] === '1' ? '0' : '1'; S.remindDays = a.join(''); saveS(); pushRemind(); return render(); }
   switch (d.act) {
     case 'sheetClose': return closeSheet();
+    case 'guess': if (SH) { SH.guess = Number(d.v); saveSh(); } closeSheet(); render(); return;
+    case 'duel': return duel(d.to, d.nick);
+    case 'winSet': S[d.k] = d.v; saveS(); winterApply(); render(); return;
     case 'updGo': if (!updBusy) { updBusy = true; sheetMsg(t('loading'), true); try { NATIVE.installUpdate(); } catch (e) { updBusy = false; } } return;
     case 'updCheck': return checkApkUpdate(true);
     case 'wMode': return openWelcome(d.m);
@@ -1151,7 +1429,7 @@ document.addEventListener('click', (e) => {
     case 'start':
       if (!S.nick && !askNick()) return;
       if ('Notification' in window && Notification.permission === 'default' && !isIOS) Notification.requestPermission();
-      startShift(selHours); render(); applyWake(); break;
+      startShift(selHours); render(); applyWake(); setTimeout(askGuess, 350); break;
     case 'planned': { const o = SH.plannedH >= 12 ? 8 : 12; if (confirm(t('switch_hours', o))) { SH.plannedH = o; saveSh(); barsKey = ''; update(); pushEndRem(); } break; }
     case 'editPicks': { const n = askNumber(t('edit_picks'), picksCount(SH), 0, 9999); if (n != null) { setPicks(n); update(); } break; }
     case 'editStart': {
@@ -1175,7 +1453,7 @@ document.addEventListener('click', (e) => {
       const r = snapshot(Date.now(), true);
       let msg = t('end_confirm_title') + '\n\n' + t('end_confirm_msg', hm(r.endR), fnum(r.paidH), r.picks, pct(r));
       if (num(S.rate, 0) > 0) msg += '\n' + t('earned_now', money(r.pay));
-      if (confirm(msg)) { endShift(); document.title = 'LPP Stats'; render(); applyWake(); }
+      if (confirm(msg)) { const rec = endShift(); document.title = 'LPP Stats'; render(); applyWake(); setTimeout(() => shiftSummary(rec), 300); }
       break;
     }
     case 'csv': exportCsv(); break;
@@ -1238,7 +1516,7 @@ document.addEventListener('input', (e) => {
     S[k] = typeof DEF[k] === 'number' ? num(el.value, k === 'rate' || k === 'nightBonus' ? 0 : DEF[k]) : el.value.trim();
     saveS();
     if (k === 'remindTime' || k === 'remindBefore') pushRemindSoon();
-  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); if (el.dataset.bkey === 'remindOn') { pushRemind(); render(); } if (el.dataset.bkey === 'autoEnd') pushEndRem(); if (el.dataset.bkey === 'blur') applyTheme(); }
+  } else if (el.dataset.bkey) { S[el.dataset.bkey] = el.checked; saveS(); applyWake(); if (el.dataset.bkey === 'remindOn') { pushRemind(); render(); } if (el.dataset.bkey === 'autoEnd') pushEndRem(); if (el.dataset.bkey === 'blur') applyTheme(); if (el.dataset.bkey === 'winter') { winterApply(); render(); } }
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') { takeNativePicks(); if (!checkAutoEnd()) askStale(); update(); applyWake(); flushPending(); syncLive(false); }

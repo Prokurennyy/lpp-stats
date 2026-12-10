@@ -8,6 +8,10 @@
       "uk": "⚠ Терміново оновіть застосунок до 2.0: Налаштування → Перевірити оновлення. Зміна та історія збережуться. У рейтингу скоро залишаться лише акаунти.",
       "pl": "⚠ Pilnie zaktualizuj aplikację do 2.0: Ustawienia → Sprawdź aktualizacje. Zmiana i historia zostaną. W rankingu wkrótce zostaną tylko konta."
     },
-    "announceUpTo": "1.9"
+    "announceUpTo": "1.9",
+    "marathon": {
+      "goal": 12000,
+      "title": "❄ Зимний марафон: до Нового года"
+    }
   }
 }
