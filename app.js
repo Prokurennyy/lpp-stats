@@ -457,11 +457,14 @@ const THEMES = [
   { dark: 1, bg: '#000000', surface: '#0B0B0B', surfaceHi: '#1A1A1A', primary: '#FFFFFF', onPrimary: '#000000', primaryC: '#111111', onPrimaryC: '#FFFFFF', secondaryC: '#1F1F1F', onSecondaryC: '#FFFFFF', tertiaryC: '#0B0B0B', onTertiaryC: '#FFFFFF', text: '#FFFFFF', textVar: '#B0B0B0', outline: '#6B6B6B', stroke: '#262626' },
   { dark: 0, bg: '#FFFFFF', surface: '#F1F1F1', surfaceHi: '#E2E2E2', primary: '#000000', onPrimary: '#FFFFFF', primaryC: '#E8E8E8', onPrimaryC: '#000000', secondaryC: '#DDDDDD', onSecondaryC: '#000000', tertiaryC: '#F1F1F1', onTertiaryC: '#000000', text: '#000000', textVar: '#555555', outline: '#9A9A9A', stroke: 'transparent' },
   { dark: 1, bg: '#0E1513', surface: '#1B2220', surfaceHi: '#252B2A', primary: '#82D5C6', onPrimary: '#003731', primaryC: '#005048', onPrimaryC: '#9EF2E2', secondaryC: '#334B47', onSecondaryC: '#CCE8E2', tertiaryC: '#334B60', onTertiaryC: '#CDE5FF', text: '#DDE4E1', textVar: '#BEC9C6', outline: '#899390', stroke: 'transparent' },
+  { dark: 1, glass: 1, bg: '#050505', surface: 'rgba(255,255,255,.07)', surfaceHi: 'rgba(255,255,255,.12)', primary: '#FFFFFF', onPrimary: '#000000', primaryC: 'rgba(255,255,255,.10)', onPrimaryC: '#FFFFFF', secondaryC: 'rgba(255,255,255,.16)', onSecondaryC: '#FFFFFF', tertiaryC: 'rgba(255,255,255,.10)', onTertiaryC: '#FFFFFF', text: '#FFFFFF', textVar: 'rgba(255,255,255,.66)', outline: 'rgba(255,255,255,.42)', stroke: 'rgba(255,255,255,.16)' },
 ];
+const onIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function applyTheme() {
-  const p = THEMES[S.theme] || THEMES[0];
+  const p = onIOS() ? THEMES[4] : (THEMES[S.theme] || THEMES[0]); // iPhone: Liquid Glass is the one style
   const st = document.documentElement.style;
-  Object.keys(p).forEach((k) => { if (k !== 'dark') st.setProperty('--' + k, p[k]); });
+  Object.keys(p).forEach((k) => { if (k !== 'dark' && k !== 'glass') st.setProperty('--' + k, p[k]); });
+  document.documentElement.classList.toggle('glass', !!p.glass);
   const sem = p.dark ? { good: '#9CD5A1', goodC: '#00531E', bad: '#FFB4AB', badC: '#93000A', onBadC: '#FFDAD6', warn: '#FFB960', warnC: '#693C00', onWarnC: '#FFDDB8' }
     : { good: '#1B6C2F', goodC: '#B7F1BC', bad: '#BA1A1A', badC: '#FFDAD6', onBadC: '#410002', warn: '#8A5000', warnC: '#FFDDB8', onWarnC: '#2C1600' };
   Object.keys(sem).forEach((k) => st.setProperty('--' + k, sem[k]));
@@ -535,10 +538,11 @@ function activeHtml() {
     <p class="b15 mt" id="vPct"></p><p class="m13 mt" id="vWeek"></p>
   </div>
   <div class="card mt" id="cIdle">
-    <div class="row"><div class="grow"><p class="lbl" id="vIdleT"></p><p class="idle" id="vIdle">05:00</p></div><button class="btn hi" id="bMute" data-act="mute"></button><button class="btn tonal" id="bPause" data-act="pause"></button></div>
+    <p class="lbl" id="vIdleT"></p>
+    <div class="row"><div class="grow"><p class="idle" id="vIdle">05:00</p></div><button class="btn tonal" id="bPause" data-act="pause"></button></div>
     <div class="bar mt"><i id="bIdle"></i></div>
     <p class="hint mt" id="vIdleSub"></p>
-    <button class="btn hi mt" id="bProc" data-act="proc"></button>
+    <div class="row gap mt"><button class="btn hi grow" id="bProc" data-act="proc"></button><button class="btn hi grow" id="bMute" data-act="mute"></button></div>
   </div>
   <div class="card mt">
     <p class="lbl">${t('shift_progress')}</p><p class="b16" id="vTime"></p>
@@ -595,7 +599,7 @@ function update() {
   $('bPause').style.display = onProc ? 'none' : '';
   const endWin = inEndWin(SH, now), mu = muted(SH, now);
   $('bMute').style.display = onProc || paused || endWin || !rcOn('mute') ? 'none' : '';
-  $('bMute').textContent = mu ? '🔕 ' + mmss(SH.muteUntil - now + 999) : '🔕 ' + muteMin();
+  $('bMute').textContent = mu ? '🔕 ' + mmss(SH.muteUntil - now + 999) : '🔕 ' + t('mute_btn');
   if (onProc) {
     cls = 'ter'; $('vIdleT').textContent = t('on_proc'); $('vIdle').textContent = hms(now - SH.procAt); bI.style.width = '0%';
   } else if (paused) {
@@ -789,8 +793,8 @@ function settingsHtml() {
   const link = !u ? `<p class="b14 tbad mt">${t('s_link_none')}</p>` : `<p class="b14 tgood mt">${S.url ? t('s_link_own') : t('s_link_auto')}</p>`;
   const notif = ('Notification' in window) && Notification.permission === 'default' && (!isIOS || standalone);
   return `<header><h1>${t('tab_settings')}</h1></header>
-  <h3>${t('s_theme')}</h3>
-  ${['th_dark', 'th_amoled', 'th_light', 'th_color'].map((l, i) => opt(t(l), S.theme === i, `data-theme="${i}"`)).join('')}
+  ${onIOS() ? '' : `<h3>${t('s_theme')}</h3>
+  ${['th_dark', 'th_amoled', 'th_light', 'th_color', 'th_glass'].map((l, i) => opt(t(l), S.theme === i, `data-theme="${i}"`)).join('')}`}
   <h3>${t('s_profile')}</h3>
   ${f('s_nick', 'nick')}${f('s_team', 'team')}${link}${f('s_url', 'url', 'url')}${tg('s_live', 'live')}
   <h3>${t('s_norm')}</h3>
